@@ -28,10 +28,10 @@ repeating existing setup guidance and should not include secrets.
   local stack. Starting the API processes alone does not provide PostgreSQL,
   RabbitMQ, or Redis.
 
-The four service test suites currently contain seven tests total. They passed in
-the project virtual environment with Python 3.12.7. The test run prints a
-Starlette deprecation warning from its test client; it is a warning, not a test
-failure.
+The four service test suites currently contain 37 tests total. Their latest
+separate runs passed in the project virtual environment with Python 3.12.7.
+The test run prints a Starlette deprecation warning from its test client; it is
+a warning, not a test failure.
 
 ## What the four services do
 
@@ -275,10 +275,57 @@ tests. The current service test suites still completed successfully.
 
 ## What has been verified
 
-- `make test` ran successfully using the installed GNU Make executable and the
-  Python 3.12.7 project virtual environment.
-- Results: gateway 1 passed, orders 2 passed, payments 2 passed, inventory 2
-  passed (7 total).
+- Latest separate service test results: Gateway 3 passed, Orders 12 passed,
+  Payments 12 passed, and Inventory 10 passed (37 total).
+- `python -m ruff check services`, mypy for all four service apps, and
+  `git diff --check` passed.
+- In the selected `.venv`, `from alembic import command` and
+  `from alembic.config import Config` resolve successfully. Orders tests passed
+  in that environment (12 passed).
 - `.venv` dependency validation returned `No broken requirements found`.
 - A separate Conda `pip check` reported a `pyasn1` version conflict unrelated to
   this project. Project tests should be run with `.venv`, not Conda base.
+
+## Work update — 2026-12-14
+
+### Completed
+
+- **Stage 1 — ORM and migrations:** Orders loads `Order.items` with
+  `selectin`; Orders, Payments, and Inventory use Alembic migrations rather
+  than startup `create_all`, and their Dockerfiles include migration assets.
+- **Stage 2 — RabbitMQ:** Services declare the durable `shop.events` topic
+  exchange and queues/bindings, publish persistent messages, and use publisher
+  confirms.
+- **Stage 3 — Reliability:** Orders and Payments persist transactional outbox
+  events. Consumers retry and dead-letter failing messages, reconnect with
+  backoff, and retain their idempotency protections.
+- **Stage 4 — Inventory correctness:** Inventory reservations combine repeated
+  SKUs, use conditional stock updates and unique order/SKU records, and make
+  reserve/release idempotent. Orders persist inventory-release compensation.
+- **Stage 5 — Observability:** All services emit JSON logs with `service` and
+  `request_id`, use consistent request metrics with route-template labels,
+  propagate request IDs, and check required dependencies in `/readyz`.
+- Expanded the service tests to cover the staged behaviors, including
+  reservation concurrency, duplicate events, poison messages, readiness, and
+  request-ID/metric behavior.
+
+### Validation and issue resolution
+
+- Ran `python -m pytest -q` separately from each service directory:
+  Gateway 3 passed, Orders 12 passed, Payments 12 passed, Inventory 10 passed.
+- Ran `python -m ruff check services`,
+  `python -m mypy --explicit-package-bases services\gateway\app services\orders\app services\payments\app services\inventory\app`,
+  and `git diff --check`; all passed.
+- The selected Python 3.12.7 `.venv` initially lacked Alembic even though
+  `services/orders/pyproject.toml` already declares `alembic>=1.14,<2`. Installed
+  that declared dependency into `.venv`; both Alembic imports and the Orders
+  suite then passed. No source-code change was needed for this import issue.
+- Docker Desktop was unavailable, so live Testcontainers coverage with
+  PostgreSQL, Redis, and RabbitMQ remains unverified. Local tests use SQLite
+  and mocks for external services.
+
+### Next steps
+
+- When Docker is available, run the container-backed tests for database,
+  broker, Redis, and concurrency behavior.
+- Each future schema change must include a new Alembic migration.

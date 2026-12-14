@@ -2,21 +2,53 @@
 
 from __future__ import annotations
 
+import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, MutableMapping
 from contextlib import asynccontextmanager
+from typing import Any
 from uuid import uuid4
 
 import httpx
 import structlog
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+
+def add_service_context(
+    _logger: Any,
+    _method_name: str,
+    event_dict: MutableMapping[str, Any],
+) -> MutableMapping[str, Any]:
+    event_dict.setdefault("service", "gateway")
+    event_dict.setdefault("request_id", "system")
+    return event_dict
+
+
+structlog.configure(
+    processors=[
+        structlog.contextvars.merge_contextvars,
+        structlog.processors.add_log_level,
+        structlog.processors.TimeStamper(fmt="iso"),
+        structlog.processors.format_exc_info,
+        add_service_context,
+        structlog.processors.JSONRenderer(),
+    ],
+    wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
+    logger_factory=structlog.PrintLoggerFactory(),
+    cache_logger_on_first_use=True,
+)
+
 logger = structlog.get_logger(__name__)
-REQUESTS = Counter("http_requests_total", "HTTP requests", ["method", "path", "status"])
-LATENCY = Histogram("http_request_duration_seconds", "HTTP request latency", ["method", "path"])
+REQUESTS = Counter("http_requests_total", "HTTP requests", ["method", "route", "status"])
+LATENCY = Histogram("http_request_duration_seconds", "HTTP request latency", ["method", "route"])
+
+
+def route_template(request: Request) -> str:
+    route = request.scope.get("route")
+    return getattr(route, "path", "unmatched")
 
 
 class Settings(BaseSettings):
@@ -43,23 +75,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def observe_request(request: Request, call_next: object) -> Response:
         request_id = request.headers.get("X-Request-ID") or str(uuid4())
         request.state.request_id = request_id
+        structlog.contextvars.bind_contextvars(request_id=request_id)
         start = time.perf_counter()
-        response = await call_next(request)  # type: ignore[operator]
-        response.headers["X-Request-ID"] = request_id
-        path = request.url.path
-        REQUESTS.labels(request.method, path, str(response.status_code)).inc()
-        LATENCY.labels(request.method, path).observe(time.perf_counter() - start)
-        logger.info(
-            "request.completed", request_id=request_id, path=path, status=response.status_code
-        )
-        return response
+        try:
+            response = await call_next(request)  # type: ignore[operator]
+            route = route_template(request)
+            response.headers["X-Request-ID"] = request_id
+            REQUESTS.labels(request.method, route, str(response.status_code)).inc()
+            LATENCY.labels(request.method, route).observe(time.perf_counter() - start)
+            logger.info(
+                "request.completed",
+                request_id=request_id,
+                route=route,
+                status=response.status_code,
+            )
+            return response
+        finally:
+            structlog.contextvars.clear_contextvars()
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
     @app.get("/readyz")
-    async def readyz() -> dict[str, str]:
+    async def readyz(request: Request) -> dict[str, str]:
+        try:
+            response = await client.get(
+                f"{config.orders_url.rstrip('/')}/readyz",
+                headers={"X-Request-ID": request.state.request_id},
+            )
+        except httpx.RequestError as exc:
+            logger.error("orders.readiness_check_failed", error=str(exc))
+            raise HTTPException(status_code=503, detail="orders service unavailable") from exc
+        if not response.is_success:
+            logger.error(
+                "orders.not_ready",
+                upstream_status=response.status_code,
+            )
+            raise HTTPException(status_code=503, detail="orders service is not ready")
         return {"status": "ready"}
 
     @app.get("/metrics")

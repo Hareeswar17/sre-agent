@@ -1,4 +1,14 @@
+import json
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.engine import URL
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import Settings, create_app
 
@@ -31,3 +41,202 @@ def test_inventory_rejects_insufficient_stock() -> None:
             json={"order_id": "order-2", "items": [{"sku": "widget", "quantity": 2}]},
         )
     assert response.status_code == 409
+
+
+def test_duplicate_skus_reserve_once_and_release_uses_recorded_quantity() -> None:
+    settings = Settings(database_url="sqlite+aiosqlite:///:memory:")
+    with TestClient(create_app(settings)) as client:
+        client.post("/stock/widget", json={"quantity": 10})
+        reserve_payload = {
+            "order_id": "order-duplicate-sku",
+            "items": [
+                {"sku": "widget", "quantity": 2},
+                {"sku": "widget", "quantity": 3},
+            ],
+        }
+        assert client.post("/reserve", json=reserve_payload).status_code == 200
+        assert client.post("/reserve", json=reserve_payload).status_code == 200
+        assert client.get("/stock/widget").json()["quantity"] == 5
+
+        release_payload = {
+            "order_id": "order-duplicate-sku",
+            "items": [{"sku": "widget", "quantity": 999}],
+        }
+        assert client.post("/release", json=release_payload).status_code == 200
+        assert client.post("/release", json=release_payload).status_code == 200
+        assert client.get("/stock/widget").json()["quantity"] == 10
+
+
+def test_reservation_is_atomic_for_multiple_items() -> None:
+    settings = Settings(database_url="sqlite+aiosqlite:///:memory:")
+    with TestClient(create_app(settings)) as client:
+        client.post("/stock/widget", json={"quantity": 5})
+        client.post("/stock/gadget", json={"quantity": 1})
+        response = client.post(
+            "/reserve",
+            json={
+                "order_id": "order-atomic",
+                "items": [
+                    {"sku": "widget", "quantity": 3},
+                    {"sku": "gadget", "quantity": 2},
+                ],
+            },
+        )
+        assert response.status_code == 409
+        assert client.get("/stock/widget").json()["quantity"] == 5
+
+
+def test_release_unknown_order_cancels_late_reservation() -> None:
+    settings = Settings(database_url="sqlite+aiosqlite:///:memory:")
+    with TestClient(create_app(settings)) as client:
+        client.post("/stock/widget", json={"quantity": 5})
+        release = client.post(
+            "/release",
+            json={
+                "order_id": "order-cancelled-before-reserve",
+                "items": [{"sku": "widget", "quantity": 5}],
+            },
+        )
+        assert release.status_code == 200
+
+        reserve = client.post(
+            "/reserve",
+            json={
+                "order_id": "order-cancelled-before-reserve",
+                "items": [{"sku": "widget", "quantity": 1}],
+            },
+        )
+        assert reserve.status_code == 409
+        assert client.get("/stock/widget").json()["quantity"] == 5
+
+
+def test_parallel_reservations_cannot_oversell(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    redis = AsyncMock()
+    redis.get.return_value = None
+    monkeypatch.setattr("app.main.Redis.from_url", lambda *args, **kwargs: redis)
+    settings = Settings(database_url=f"sqlite+aiosqlite:///{tmp_path / 'inventory.db'}")
+
+    with TestClient(create_app(settings)) as client:
+        assert client.post("/stock/widget", json={"quantity": 10}).status_code == 200
+
+        def reserve(index: int) -> int:
+            response = client.post(
+                "/reserve",
+                json={
+                    "order_id": f"parallel-order-{index}",
+                    "items": [{"sku": "widget", "quantity": 1}],
+                },
+            )
+            return response.status_code
+
+        with ThreadPoolExecutor(max_workers=20) as executor:
+            statuses = list(executor.map(reserve, range(30)))
+
+        assert statuses.count(200) == 10
+        assert statuses.count(409) == 20
+        assert client.get("/stock/widget").json()["quantity"] == 0
+
+
+def test_cache_invalidation_observes_committed_stock(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "cache-commit.db"
+    database_url = str(
+        URL.create(
+            "sqlite+aiosqlite",
+            database=str(database_path),
+        )
+    )
+    redis = AsyncMock()
+    redis.get.return_value = None
+    observed_stock: list[int] = []
+
+    async def observe_delete(key: str) -> int:
+        sku = key.removeprefix("stock:")
+        with sqlite3.connect(database_path) as connection:
+            row = connection.execute(
+                "SELECT quantity FROM stock WHERE sku = ?",
+                (sku,),
+            ).fetchone()
+        assert row is not None
+        observed_stock.append(row[0])
+        return 1
+
+    redis.delete.side_effect = observe_delete
+    monkeypatch.setattr("app.main.Redis.from_url", lambda *args, **kwargs: redis)
+
+    with TestClient(create_app(Settings(database_url=database_url))) as client:
+        client.post("/stock/widget", json={"quantity": 7})
+        reserved = client.post(
+            "/reserve",
+            json={"order_id": "cache-order", "items": [{"sku": "widget", "quantity": 2}]},
+        )
+        released = client.post(
+            "/release",
+            json={"order_id": "cache-order", "items": [{"sku": "widget", "quantity": 200}]},
+        )
+
+    assert reserved.status_code == 200
+    assert released.status_code == 200
+    assert observed_stock == [5, 7]
+
+
+def test_inventory_metrics_and_json_logs_use_route_and_request_id(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    redis = AsyncMock()
+    redis.get.return_value = None
+    monkeypatch.setattr("app.main.Redis.from_url", lambda *_args, **_kwargs: redis)
+    with TestClient(create_app(Settings(database_url="sqlite+aiosqlite:///:memory:"))) as client:
+        response = client.get(
+            "/stock/sku-private",
+            headers={"X-Request-ID": "inventory-request"},
+        )
+        metrics = client.get("/metrics").text
+
+    assert response.status_code == 404
+    assert response.headers["X-Request-ID"] == "inventory-request"
+    assert 'route="/stock/{sku}"' in metrics
+    assert "sku-private" not in metrics
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    request_log = next(
+        record
+        for record in records
+        if record.get("event") == "request.completed"
+        and record.get("request_id") == "inventory-request"
+    )
+    assert request_log["service"] == "inventory"
+    assert request_log["route"] == "/stock/{sku}"
+
+
+def test_inventory_readiness_only_requires_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    redis = AsyncMock()
+    monkeypatch.setattr("app.main.Redis.from_url", lambda *_args, **_kwargs: redis)
+    with TestClient(create_app(Settings(database_url="sqlite+aiosqlite:///:memory:"))) as client:
+        response = client.get("/readyz")
+
+    assert response.status_code == 200
+    redis.ping.assert_not_awaited()
+
+
+def test_inventory_readiness_returns_503_when_postgres_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    redis = AsyncMock()
+    monkeypatch.setattr("app.main.Redis.from_url", lambda *_args, **_kwargs: redis)
+    monkeypatch.setattr(
+        AsyncSession,
+        "execute",
+        AsyncMock(side_effect=SQLAlchemyError("database unavailable")),
+    )
+    with TestClient(create_app(Settings(database_url="sqlite+aiosqlite:///:memory:"))) as client:
+        response = client.get("/readyz")
+
+    assert response.status_code == 503

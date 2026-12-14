@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, MutableMapping
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import structlog
+from alembic.config import Config
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
@@ -15,13 +19,47 @@ from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import String, select
+from sqlalchemy import Integer, String, UniqueConstraint, select, update
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from alembic import command
+
+
+def add_service_context(
+    _logger: Any,
+    _method_name: str,
+    event_dict: MutableMapping[str, Any],
+) -> MutableMapping[str, Any]:
+    event_dict.setdefault("service", "inventory")
+    event_dict.setdefault("request_id", "system")
+    return event_dict
+
+
+structlog.configure(
+    processors=[
+        structlog.contextvars.merge_contextvars,
+        structlog.processors.add_log_level,
+        structlog.processors.TimeStamper(fmt="iso"),
+        structlog.processors.format_exc_info,
+        add_service_context,
+        structlog.processors.JSONRenderer(),
+    ],
+    wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
+    logger_factory=structlog.PrintLoggerFactory(),
+    cache_logger_on_first_use=True,
+)
+
 logger = structlog.get_logger(__name__)
-REQUESTS = Counter("inventory_http_requests_total", "Inventory HTTP requests", ["method", "path", "status"])
-LATENCY = Histogram("inventory_http_request_duration_seconds", "Inventory HTTP latency", ["method", "path"])
+REQUESTS = Counter("http_requests_total", "HTTP requests", ["method", "route", "status"])
+LATENCY = Histogram("http_request_duration_seconds", "HTTP request latency", ["method", "route"])
+
+
+def route_template(request: Request) -> str:
+    route = request.scope.get("route")
+    return getattr(route, "path", "unmatched")
 
 
 class Settings(BaseSettings):
@@ -45,6 +83,20 @@ class Stock(Base):
     quantity: Mapped[int]
 
 
+class Reservation(Base):
+    """Records the stock held or cancelled for an order item."""
+
+    __tablename__ = "reservations"
+    __table_args__ = (
+        UniqueConstraint("order_id", "sku", name="uq_reservations_order_sku"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    order_id: Mapped[str] = mapped_column(String(128))
+    sku: Mapped[str] = mapped_column(String(128))
+    quantity: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
+
+
 class StockInput(BaseModel):
     quantity: int = Field(ge=0)
 
@@ -60,7 +112,7 @@ class ItemInput(BaseModel):
 
 
 class ReservationInput(BaseModel):
-    order_id: str = Field(min_length=1)
+    order_id: str = Field(min_length=1, max_length=128)
     items: list[ItemInput] = Field(min_length=1)
 
 
@@ -80,14 +132,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         socket_timeout=0.1,
     )
 
+    def upgrade_migrations(connection: Connection, alembic_config: Config) -> None:
+        alembic_config.attributes["connection"] = connection
+        command.upgrade(alembic_config, "head")
+
     async def session() -> AsyncIterator[AsyncSession]:
         async with sessions() as db:
             yield db
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        alembic_config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
         async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
+            await connection.run_sync(upgrade_migrations, alembic_config)
         yield
         await redis.aclose()
         await engine.dispose()
@@ -97,13 +154,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.middleware("http")
     async def observe_request(request: Request, call_next: object) -> object:
         request_id = request.headers.get("X-Request-ID") or str(uuid4())
+        request.state.request_id = request_id
+        structlog.contextvars.bind_contextvars(request_id=request_id)
         start = time.perf_counter()
-        response = await call_next(request)  # type: ignore[operator]
-        response.headers["X-Request-ID"] = request_id
-        REQUESTS.labels(request.method, request.url.path, str(response.status_code)).inc()
-        LATENCY.labels(request.method, request.url.path).observe(time.perf_counter() - start)
-        logger.info("request.completed", request_id=request_id, path=request.url.path, status=response.status_code)
-        return response
+        try:
+            response = await call_next(request)  # type: ignore[operator]
+            route = route_template(request)
+            response.headers["X-Request-ID"] = request_id
+            REQUESTS.labels(request.method, route, str(response.status_code)).inc()
+            LATENCY.labels(request.method, route).observe(time.perf_counter() - start)
+            logger.info("request.completed", request_id=request_id, route=route, status=response.status_code)
+            return response
+        finally:
+            structlog.contextvars.clear_contextvars()
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -111,7 +174,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/readyz")
     async def readyz(db: AsyncSession = Depends(session)) -> dict[str, str]:  # noqa: B008
-        await db.execute(select(1))
+        try:
+            await db.execute(select(1))
+        except SQLAlchemyError as exc:
+            logger.error("inventory.postgres_not_ready", error=str(exc))
+            raise HTTPException(status_code=503, detail="database unavailable") from exc
         return {"status": "ready"}
 
     @app.get("/metrics")
@@ -157,49 +224,120 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/reserve", response_model=ReservationOutput)
     async def reserve(payload: ReservationInput, db: AsyncSession = Depends(session)) -> ReservationOutput:  # noqa: B008
-        for item in payload.items:
-            stock = await db.get(Stock, item.sku)
-            if stock is None or stock.quantity < item.quantity:
-                await db.rollback()
-                raise HTTPException(status_code=409, detail=f"insufficient stock for {item.sku}")
-        for item in payload.items:
-            stock = await db.get(Stock, item.sku)
-            if stock is not None:
-                stock.quantity -= item.quantity
-                try:
-                    await redis.delete(f"stock:{item.sku}")
-                except RedisError as exc:
-                    logger.warning(
-                        "inventory.redis_cache_delete_failed",
-                        sku=item.sku,
-                        error=str(exc),
+        quantities = combine_quantities(payload.items)
+        existing = list(
+            await db.scalars(
+                select(Reservation).where(Reservation.order_id == payload.order_id)
+            )
+        )
+        if existing:
+            if all(reservation.status == "reserved" for reservation in existing):
+                return ReservationOutput(order_id=payload.order_id, status="reserved")
+            raise HTTPException(status_code=409, detail="order reservation was cancelled or released")
+
+        try:
+            for sku, quantity in quantities.items():
+                result = await db.execute(
+                    update(Stock)
+                    .where(Stock.sku == sku, Stock.quantity >= quantity)
+                    .values(quantity=Stock.quantity - quantity)
+                    .returning(Stock.sku)
+                )
+                updated_skus = result.scalars().all()
+                if updated_skus != [sku]:
+                    await db.rollback()
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"insufficient stock for {sku}",
                     )
-        await db.commit()
+                db.add(
+                    Reservation(
+                        order_id=payload.order_id,
+                        sku=sku,
+                        quantity=quantity,
+                        status="reserved",
+                    )
+                )
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            existing = list(
+                await db.scalars(
+                    select(Reservation).where(Reservation.order_id == payload.order_id)
+                )
+            )
+            if existing and all(reservation.status == "reserved" for reservation in existing):
+                return ReservationOutput(order_id=payload.order_id, status="reserved")
+            raise HTTPException(
+                status_code=409,
+                detail="order reservation already exists",
+            ) from None
+        except HTTPException:
+            await db.rollback()
+            raise
+        await invalidate_stock_cache(quantities, redis)
         logger.info("stock.reserved", order_id=payload.order_id)
         return ReservationOutput(order_id=payload.order_id, status="reserved")
 
     @app.post("/release", response_model=ReservationOutput)
     async def release(payload: ReservationInput, db: AsyncSession = Depends(session)) -> ReservationOutput:  # noqa: B008
-        for item in payload.items:
-            stock = await db.get(Stock, item.sku)
-            if stock is None:
-                stock = Stock(sku=item.sku, quantity=item.quantity)
-                db.add(stock)
-            else:
-                stock.quantity += item.quantity
-            try:
-                await redis.delete(f"stock:{item.sku}")
-            except RedisError as exc:
-                logger.warning(
-                    "inventory.redis_cache_delete_failed",
-                    sku=item.sku,
-                    error=str(exc),
+        reservations = list(
+            await db.scalars(
+                select(Reservation).where(Reservation.order_id == payload.order_id)
+            )
+        )
+        if not reservations:
+            for sku in combine_quantities(payload.items):
+                db.add(
+                    Reservation(
+                        order_id=payload.order_id,
+                        sku=sku,
+                        quantity=0,
+                        status="cancelled",
+                    )
                 )
+            await db.commit()
+            logger.info("stock.release_cancelled_unknown_order", order_id=payload.order_id)
+            return ReservationOutput(order_id=payload.order_id, status="released")
+
+        restored_skus: dict[str, int] = {}
+        for reservation in reservations:
+            if reservation.status != "reserved":
+                continue
+            stock = await db.get(Stock, reservation.sku)
+            if stock is None:
+                db.add(Stock(sku=reservation.sku, quantity=reservation.quantity))
+            else:
+                stock.quantity += reservation.quantity
+            reservation.status = "released"
+            restored_skus[reservation.sku] = reservation.quantity
         await db.commit()
+        await invalidate_stock_cache(restored_skus, redis)
         logger.info("stock.released", order_id=payload.order_id)
         return ReservationOutput(order_id=payload.order_id, status="released")
 
     return app
+
+
+def combine_quantities(items: list[ItemInput]) -> dict[str, int]:
+    """Aggregate repeated SKUs so stock is updated once per SKU."""
+    quantities: dict[str, int] = {}
+    for item in items:
+        quantities[item.sku] = quantities.get(item.sku, 0) + item.quantity
+    return quantities
+
+
+async def invalidate_stock_cache(quantities: dict[str, int], redis: Redis) -> None:
+    """Invalidate changed stock entries after their database transaction commits."""
+    for sku in quantities:
+        try:
+            await redis.delete(f"stock:{sku}")
+        except RedisError as exc:
+            logger.warning(
+                "inventory.redis_cache_delete_failed",
+                sku=sku,
+                error=str(exc),
+            )
 
 
 app = create_app()
