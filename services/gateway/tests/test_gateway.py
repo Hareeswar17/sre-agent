@@ -2,6 +2,7 @@ import json
 from unittest.mock import AsyncMock
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import Settings, create_app
@@ -71,3 +72,80 @@ def test_gateway_metrics_use_route_templates_and_propagate_request_id(
     )
     assert request_log["service"] == "gateway"
     assert request_log["route"] == "/orders/{order_id}"
+
+
+def test_gateway_forwards_json_body_request_id_and_content_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upstream = AsyncMock()
+    upstream.request.return_value = httpx.Response(
+        201,
+        json={"id": "test-order"},
+        request=httpx.Request("POST", "http://orders/orders"),
+    )
+    monkeypatch.setattr("app.main.httpx.AsyncClient", lambda **_: upstream)
+    body = b'{"items":[{"sku":"widget","quantity":1}]}'
+    headers = {
+        "X-Request-ID": "json-proxy-request",
+        "Content-Type": "application/json",
+    }
+
+    with TestClient(create_app(Settings(orders_url="http://orders"))) as client:
+        response = client.post("/orders", content=body, headers=headers)
+
+    assert response.status_code == 201
+    upstream_call = upstream.request.await_args
+    assert upstream_call.kwargs["content"] == body
+    assert upstream_call.kwargs["headers"] == headers
+
+
+def test_gateway_does_not_add_content_type_when_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upstream = AsyncMock()
+    upstream.request.return_value = httpx.Response(
+        201,
+        json={"id": "test-order"},
+        request=httpx.Request("POST", "http://orders/orders"),
+    )
+    monkeypatch.setattr("app.main.httpx.AsyncClient", lambda **_: upstream)
+    body = b'{"items":[]}'
+
+    with TestClient(create_app(Settings(orders_url="http://orders"))) as client:
+        response = client.post(
+            "/orders",
+            content=body,
+            headers={"X-Request-ID": "no-content-type-request"},
+        )
+
+    assert response.status_code == 201
+    upstream_call = upstream.request.await_args
+    assert upstream_call.kwargs["content"] == body
+    assert upstream_call.kwargs["headers"] == {"X-Request-ID": "no-content-type-request"}
+
+
+@pytest.mark.parametrize(
+    ("upstream_error", "status_code"),
+    [
+        (httpx.ReadTimeout("upstream timed out"), 504),
+        (httpx.ConnectError("connection failed"), 502),
+    ],
+)
+def test_gateway_maps_upstream_errors_and_preserves_request_id(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream_error: httpx.RequestError,
+    status_code: int,
+) -> None:
+    upstream = AsyncMock()
+    upstream.request.side_effect = upstream_error
+    monkeypatch.setattr("app.main.httpx.AsyncClient", lambda **_: upstream)
+
+    with TestClient(create_app(Settings(orders_url="http://orders"))) as client:
+        response = client.post(
+            "/orders",
+            content=b"{}",
+            headers={"X-Request-ID": "error-proxy-request"},
+        )
+
+    assert response.status_code == status_code
+    assert response.headers["X-Request-ID"] == "error-proxy-request"

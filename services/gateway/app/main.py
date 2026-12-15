@@ -122,13 +122,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def proxy(request: Request, path: str) -> Response:
         request_id = request.state.request_id
         headers = {"X-Request-ID": request_id}
+        upstream_headers = {"X-Request-ID": request_id}
+        if "content-type" in request.headers:
+            upstream_headers["Content-Type"] = request.headers["content-type"]
         body = await request.body()
         try:
             upstream = await client.request(
                 request.method,
                 f"{config.orders_url.rstrip('/')}/{path}",
                 content=body,
-                headers=headers,
+                headers=upstream_headers,
                 params=request.query_params,
             )
         except httpx.TimeoutException:
