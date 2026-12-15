@@ -5,12 +5,26 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import Settings, create_app
+
+
+def test_alembic_scripts_resolve_from_other_working_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+
+    scripts = ScriptDirectory.from_config(config)
+
+    assert scripts.get_current_head() == "0002_reservations"
 
 
 def test_inventory_reserve_and_release() -> None:

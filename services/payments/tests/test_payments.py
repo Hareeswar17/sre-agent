@@ -1,10 +1,13 @@
 import asyncio
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, call
 
 import aio_pika
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from redis.exceptions import RedisError
 from sqlalchemy import func, select
@@ -34,6 +37,18 @@ from app.main import (
     publish_persistent_event,
     run_consumer_with_backoff,
 )
+
+
+def test_alembic_scripts_resolve_from_other_working_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+
+    scripts = ScriptDirectory.from_config(config)
+
+    assert scripts.get_current_head() == "0002_payments_outbox"
 
 
 def mock_broker(

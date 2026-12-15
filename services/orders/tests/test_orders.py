@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, call
 import aio_pika
 import httpx
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.engine import URL
@@ -41,6 +43,18 @@ from app.main import (
     publish_pending_outbox,
     run_consumer_with_backoff,
 )
+
+
+def test_alembic_scripts_resolve_from_other_working_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+
+    scripts = ScriptDirectory.from_config(config)
+
+    assert scripts.get_current_head() == "0003_deferred_outbox"
 
 
 def mock_broker(
