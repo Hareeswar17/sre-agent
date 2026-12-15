@@ -8,4 +8,8 @@
 - Prefer small, composable functions. Add docstrings for public functions.
 - When a design decision is made, add a short ADR in docs/adr/.
 - Keep a Makefile target for every common task.
+- For any multi-step operation (DB write, Redis, broker, HTTP), list what happens if the process crashes between each step, and add a test for each.
+- Idempotency and duplicate checks must use the database as the source of truth, never a cache alone.
+- Run acceptance commands from the repo root exactly as documented.
+- Every failure path that returns an error must also be counted in metrics.
 - When the user says "write notes", update the root `DEVELOPMENT_NOTES.md` with a dated summary of project work since its previous update. Include relevant changes, decisions, commands and test outcomes, problems and resolutions, and next steps; avoid duplication, distinguish verified results from pending work, and never record secrets.
