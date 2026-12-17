@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, call
 
@@ -408,6 +408,50 @@ async def test_outbox_retries_unconfirmed_payment_event() -> None:
             event = await db.get(OutboxEvent, "payment-event-1")
             assert event is not None and event.sent_at is not None
         assert exchange.publish.await_count == 2
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_invalid_payment_outbox_payload_does_not_block_following_event() -> None:
+    engine, sessions = await create_test_database()
+    exchange = AsyncMock()
+    now = datetime.now(UTC)
+    try:
+        async with sessions() as db:
+            db.add(
+                OutboxEvent(
+                    event_id="invalid-payment-event",
+                    routing_key=PAYMENT_COMPLETED_ROUTING_KEY,
+                    payload="{invalid json",
+                    created_at=now,
+                    sent_at=None,
+                    attempts=0,
+                )
+            )
+            db.add(
+                OutboxEvent(
+                    event_id="valid-payment-event",
+                    routing_key=PAYMENT_COMPLETED_ROUTING_KEY,
+                    payload=json.dumps({"order_id": "valid-order", "status": "completed"}),
+                    created_at=now + timedelta(seconds=1),
+                    sent_at=None,
+                    attempts=0,
+                )
+            )
+            await db.commit()
+
+        await publish_pending_outbox(sessions, exchange)
+
+        async with sessions() as db:
+            invalid_event = await db.get(OutboxEvent, "invalid-payment-event")
+            valid_event = await db.get(OutboxEvent, "valid-payment-event")
+        assert invalid_event is not None
+        assert invalid_event.attempts == 1
+        assert invalid_event.sent_at is None
+        assert valid_event is not None and valid_event.sent_at is not None
+        exchange.publish.assert_awaited_once()
+        assert exchange.publish.await_args.kwargs["routing_key"] == PAYMENT_COMPLETED_ROUTING_KEY
     finally:
         await engine.dispose()
 

@@ -291,6 +291,7 @@ async def publish_pending_outbox(
                     await publish_persistent_event(exchange, event.routing_key, payload)
             except Exception as exc:  # noqa: BLE001
                 event.attempts += 1
+                event.deferred_until = now + timedelta(seconds=min(2**event.attempts, 60))
                 await db.commit()
                 logger.error(
                     "order_outbox.publish_failed",
@@ -298,7 +299,7 @@ async def publish_pending_outbox(
                     attempts=event.attempts,
                     error=str(exc),
                 )
-                return
+                continue
             event.deferred_until = None
             event.sent_at = datetime.now(UTC)
         await db.commit()

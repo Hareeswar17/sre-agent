@@ -238,10 +238,22 @@ async def publish_pending_outbox(
         )
         for event in pending:
             try:
+                payload = json.loads(event.payload)
+            except json.JSONDecodeError as exc:
+                event.attempts += 1
+                await db.commit()
+                logger.error(
+                    "payment_outbox.invalid_payload",
+                    event_id=event.event_id,
+                    attempts=event.attempts,
+                    error=str(exc),
+                )
+                continue
+            try:
                 await publish_persistent_event(
                     exchange,
                     event.routing_key,
-                    json.loads(event.payload),
+                    payload,
                 )
             except Exception as exc:  # noqa: BLE001
                 event.attempts += 1

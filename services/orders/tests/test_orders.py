@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, call
 
@@ -298,6 +298,9 @@ async def test_outbox_retries_unconfirmed_publish() -> None:
             assert event is not None
             assert event.sent_at is None
             assert event.attempts == 1
+            assert event.deferred_until is not None
+            event.deferred_until = datetime.now(UTC) - timedelta(seconds=1)
+            await db.commit()
 
         await publish_pending_outbox(sessions, exchange)
         async with sessions() as db:
@@ -310,6 +313,76 @@ async def test_outbox_retries_unconfirmed_publish() -> None:
             call.args[0].delivery_mode == aio_pika.DeliveryMode.PERSISTENT
             for call in exchange.publish.await_args_list
         )
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_outbox_failure_defers_row_and_continues_to_later_events() -> None:
+    engine, sessions = await create_test_database()
+    inventory_client = AsyncMock()
+    inventory_client.post.return_value = httpx.Response(
+        503,
+        request=httpx.Request("POST", "http://inventory/release"),
+    )
+    exchange = AsyncMock()
+    now = datetime.now(UTC)
+    try:
+        async with sessions() as db:
+            db.add(
+                OutboxEvent(
+                    event_id="release-event-first",
+                    routing_key=INVENTORY_RELEASE_ROUTING_KEY,
+                    payload=json.dumps(
+                        {"order_id": "release-order", "items": [], "request_id": "release-request"}
+                    ),
+                    created_at=now,
+                    deferred_until=None,
+                    sent_at=None,
+                    attempts=0,
+                )
+            )
+            db.add(
+                OutboxEvent(
+                    event_id="order-created-second",
+                    routing_key=ORDER_CREATED_ROUTING_KEY,
+                    payload=json.dumps({"order_id": "created-order"}),
+                    created_at=now + timedelta(seconds=1),
+                    deferred_until=None,
+                    sent_at=None,
+                    attempts=0,
+                )
+            )
+            await db.commit()
+
+        await publish_pending_outbox(
+            sessions,
+            exchange,
+            inventory_client,
+            "http://inventory",
+        )
+        async with sessions() as db:
+            release_event = await db.get(OutboxEvent, "release-event-first")
+            order_event = await db.get(OutboxEvent, "order-created-second")
+        assert release_event is not None
+        assert release_event.attempts == 1
+        assert release_event.deferred_until is not None
+        deferred_until = release_event.deferred_until
+        if deferred_until.tzinfo is None:
+            deferred_until = deferred_until.replace(tzinfo=UTC)
+        assert deferred_until > datetime.now(UTC)
+        assert order_event is not None and order_event.sent_at is not None
+        inventory_client.post.assert_awaited_once()
+        exchange.publish.assert_awaited_once()
+
+        await publish_pending_outbox(
+            sessions,
+            exchange,
+            inventory_client,
+            "http://inventory",
+        )
+        inventory_client.post.assert_awaited_once()
+        exchange.publish.assert_awaited_once()
     finally:
         await engine.dispose()
 
