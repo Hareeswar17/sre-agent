@@ -1,10 +1,12 @@
-.PHONY: test lint format
+PYTHON ?= python
+
+.PHONY: test lint format up down logs smoke integration
 
 test:
-	python -m pytest services/gateway/tests
-	python -m pytest services/orders/tests
-	python -m pytest services/payments/tests
-	python -m pytest services/inventory/tests
+	$(PYTHON) -m pytest services/gateway/tests
+	$(PYTHON) -m pytest services/orders/tests
+	$(PYTHON) -m pytest services/payments/tests
+	$(PYTHON) -m pytest services/inventory/tests
 
 lint:
 	ruff check services
@@ -12,3 +14,21 @@ lint:
 
 format:
 	ruff format services
+
+up:
+	docker compose up -d --build --wait
+
+down:
+	docker compose down -v
+
+logs:
+	docker compose logs -f
+
+smoke:
+	$(PYTHON) scripts/smoke.py
+
+integration:
+	$(PYTHON) -m pytest services/gateway/tests/integration -m integration
+	$(PYTHON) -m pytest services/orders/tests/integration -m integration
+	$(PYTHON) -m pytest services/payments/tests/integration -m integration
+	$(PYTHON) -m pytest services/inventory/tests/integration -m integration
