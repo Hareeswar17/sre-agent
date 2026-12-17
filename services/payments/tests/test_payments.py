@@ -497,3 +497,28 @@ async def test_consumer_reconnect_uses_exponential_backoff() -> None:
         await run_consumer_with_backoff(consume, record_sleep)
 
     assert delays == [1.0, 2.0]
+
+
+def test_unhandled_request_records_500_metrics_and_json_log(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mock_broker(monkeypatch)
+    app = create_app(Settings(database_url="sqlite+aiosqlite:///:memory:"))
+
+    @app.get("/test-unhandled")
+    async def unhandled_route() -> None:
+        raise RuntimeError("expected failure")
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get(
+            "/test-unhandled",
+            headers={"X-Request-ID": "payments-failure"},
+        )
+        metrics = client.get("/metrics").text
+
+    assert response.status_code == 500
+    assert 'method="GET",route="/test-unhandled",status="500"' in metrics
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    failure_log = next(record for record in records if record["event"] == "request.failed")
+    assert failure_log["request_id"] == "payments-failure"

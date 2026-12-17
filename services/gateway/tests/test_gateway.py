@@ -149,3 +149,26 @@ def test_gateway_maps_upstream_errors_and_preserves_request_id(
 
     assert response.status_code == status_code
     assert response.headers["X-Request-ID"] == "error-proxy-request"
+
+
+def test_unhandled_request_records_500_metrics_and_json_log(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app = create_app()
+
+    @app.get("/test-unhandled")
+    async def unhandled_route() -> None:
+        raise RuntimeError("expected failure")
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get(
+            "/test-unhandled",
+            headers={"X-Request-ID": "gateway-failure"},
+        )
+        metrics = client.get("/metrics").text
+
+    assert response.status_code == 500
+    assert 'method="GET",route="/test-unhandled",status="500"' in metrics
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    failure_log = next(record for record in records if record["event"] == "request.failed")
+    assert failure_log["request_id"] == "gateway-failure"

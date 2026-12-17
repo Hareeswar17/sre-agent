@@ -90,6 +90,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status=response.status_code,
             )
             return response
+        except Exception:
+            route = route_template(request)
+            REQUESTS.labels(request.method, route, "500").inc()
+            LATENCY.labels(request.method, route).observe(time.perf_counter() - start)
+            logger.exception(
+                "request.failed",
+                request_id=request_id,
+                route=route,
+                status=500,
+            )
+            raise
         finally:
             structlog.contextvars.clear_contextvars()
 

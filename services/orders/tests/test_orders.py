@@ -672,3 +672,28 @@ def test_failed_order_save_keeps_durable_release_compensation(
     assert event.sent_at is not None
     assert inventory_client.post.await_count == 2
     assert inventory_client.post.await_args_list[1].kwargs["json"] == json.loads(event.payload)
+
+
+def test_unhandled_request_records_500_metrics_and_json_log(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mock_broker(monkeypatch)
+    app = create_app(Settings(database_url="sqlite+aiosqlite:///:memory:"))
+
+    @app.get("/test-unhandled")
+    async def unhandled_route() -> None:
+        raise RuntimeError("expected failure")
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get(
+            "/test-unhandled",
+            headers={"X-Request-ID": "orders-failure"},
+        )
+        metrics = client.get("/metrics").text
+
+    assert response.status_code == 500
+    assert 'method="GET",route="/test-unhandled",status="500"' in metrics
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    failure_log = next(record for record in records if record["event"] == "request.failed")
+    assert failure_log["request_id"] == "orders-failure"
