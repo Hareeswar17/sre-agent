@@ -2,6 +2,7 @@ import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import AsyncMock
 
 import pytest
@@ -152,6 +153,126 @@ def test_parallel_reservations_cannot_oversell(
         assert statuses.count(200) == 10
         assert statuses.count(409) == 20
         assert client.get("/stock/widget").json()["quantity"] == 0
+
+
+def test_parallel_releases_of_different_orders_preserve_all_stock(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    redis = AsyncMock()
+    redis.get.return_value = None
+    monkeypatch.setattr("app.main.Redis.from_url", lambda *_args, **_kwargs: redis)
+    settings = Settings(database_url=f"sqlite+aiosqlite:///{tmp_path / 'parallel-release.db'}")
+
+    with TestClient(create_app(settings)) as client:
+        assert client.post("/stock/widget", json={"quantity": 10}).status_code == 200
+        for index in range(10):
+            response = client.post(
+                "/reserve",
+                json={
+                    "order_id": f"release-order-{index}",
+                    "items": [{"sku": "widget", "quantity": 1}],
+                },
+            )
+            assert response.status_code == 200
+
+        def release(index: int) -> int:
+            response = client.post(
+                "/release",
+                json={
+                    "order_id": f"release-order-{index}",
+                    "items": [{"sku": "widget", "quantity": 1}],
+                },
+            )
+            return response.status_code
+
+        with ThreadPoolExecutor(max_workers=10) as executor:
+            statuses = list(executor.map(release, range(10)))
+
+        assert statuses == [200] * 10
+        assert client.get("/stock/widget").json()["quantity"] == 10
+
+
+def test_parallel_releases_of_same_order_restore_stock_once(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    redis = AsyncMock()
+    redis.get.return_value = None
+    monkeypatch.setattr("app.main.Redis.from_url", lambda *_args, **_kwargs: redis)
+    settings = Settings(database_url=f"sqlite+aiosqlite:///{tmp_path / 'duplicate-release.db'}")
+
+    with TestClient(create_app(settings)) as client:
+        assert client.post("/stock/widget", json={"quantity": 10}).status_code == 200
+        assert (
+            client.post(
+                "/reserve",
+                json={
+                    "order_id": "concurrent-same-release",
+                    "items": [{"sku": "widget", "quantity": 1}],
+                },
+            ).status_code
+            == 200
+        )
+
+        def release(_: int) -> int:
+            response = client.post(
+                "/release",
+                json={
+                    "order_id": "concurrent-same-release",
+                    "items": [{"sku": "widget", "quantity": 1}],
+                },
+            )
+            return response.status_code
+
+        with ThreadPoolExecutor(max_workers=10) as executor:
+            statuses = list(executor.map(release, range(10)))
+
+        assert statuses == [200] * 10
+        assert client.get("/stock/widget").json()["quantity"] == 10
+
+
+def test_concurrent_release_and_reserve_for_unknown_order_never_returns_500(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    redis = AsyncMock()
+    redis.get.return_value = None
+    monkeypatch.setattr("app.main.Redis.from_url", lambda *_args, **_kwargs: redis)
+    settings = Settings(database_url=f"sqlite+aiosqlite:///{tmp_path / 'unknown-order-race.db'}")
+
+    with TestClient(create_app(settings)) as client:
+        assert client.post("/stock/widget", json={"quantity": 20}).status_code == 200
+        statuses: list[int] = []
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            for index in range(10):
+                barrier = Barrier(2)
+
+                def release(index: int = index, barrier: Barrier = barrier) -> int:
+                    barrier.wait()
+                    return client.post(
+                        "/release",
+                        json={
+                            "order_id": f"unknown-order-race-{index}",
+                            "items": [{"sku": "widget", "quantity": 1}],
+                        },
+                    ).status_code
+
+                def reserve(index: int = index, barrier: Barrier = barrier) -> int:
+                    barrier.wait()
+                    return client.post(
+                        "/reserve",
+                        json={
+                            "order_id": f"unknown-order-race-{index}",
+                            "items": [{"sku": "widget", "quantity": 1}],
+                        },
+                    ).status_code
+
+                futures = [executor.submit(release), executor.submit(reserve)]
+                statuses.extend(future.result() for future in futures)
+
+    assert 500 not in statuses
+    assert all(status in {200, 409} for status in statuses)
 
 
 def test_cache_invalidation_observes_committed_stock(

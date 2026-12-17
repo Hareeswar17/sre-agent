@@ -91,7 +91,7 @@ class Reservation(Base):
         UniqueConstraint("order_id", "sku", name="uq_reservations_order_sku"),
     )
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    order_id: Mapped[str] = mapped_column(String(128))
+    order_id: Mapped[str] = mapped_column(String(128), index=True)
     sku: Mapped[str] = mapped_column(String(128))
     quantity: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(16))
@@ -296,21 +296,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         status="cancelled",
                     )
                 )
-            await db.commit()
+            try:
+                await db.commit()
+            except IntegrityError:
+                await db.rollback()
             logger.info("stock.release_cancelled_unknown_order", order_id=payload.order_id)
             return ReservationOutput(order_id=payload.order_id, status="released")
 
         restored_skus: dict[str, int] = {}
         for reservation in reservations:
-            if reservation.status != "reserved":
+            result = await db.execute(
+                update(Reservation)
+                .where(
+                    Reservation.id == reservation.id,
+                    Reservation.status == "reserved",
+                )
+                .values(status="released")
+                .returning(Reservation.quantity)
+            )
+            quantity = result.scalar_one_or_none()
+            if quantity is None:
                 continue
-            stock = await db.get(Stock, reservation.sku)
-            if stock is None:
-                db.add(Stock(sku=reservation.sku, quantity=reservation.quantity))
-            else:
-                stock.quantity += reservation.quantity
-            reservation.status = "released"
-            restored_skus[reservation.sku] = reservation.quantity
+
+            stock_result = await db.execute(
+                update(Stock)
+                .where(Stock.sku == reservation.sku)
+                .values(quantity=Stock.quantity + quantity)
+                .returning(Stock.sku)
+            )
+            if stock_result.scalar_one_or_none() is None:
+                try:
+                    async with db.begin_nested():
+                        db.add(Stock(sku=reservation.sku, quantity=quantity))
+                        await db.flush()
+                except IntegrityError:
+                    retry_result = await db.execute(
+                        update(Stock)
+                        .where(Stock.sku == reservation.sku)
+                        .values(quantity=Stock.quantity + quantity)
+                        .returning(Stock.sku)
+                    )
+                    if retry_result.scalar_one_or_none() is None:
+                        raise
+            restored_skus[reservation.sku] = quantity
         await db.commit()
         await invalidate_stock_cache(restored_skus, redis)
         logger.info("stock.released", order_id=payload.order_id)
