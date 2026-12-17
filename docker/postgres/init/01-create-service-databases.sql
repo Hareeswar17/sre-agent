@@ -1,0 +1,2 @@
+CREATE DATABASE payments;
+CREATE DATABASE inventory;
