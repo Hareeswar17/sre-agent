@@ -28,7 +28,7 @@ smoke:
 	$(PYTHON) scripts/smoke.py
 
 integration:
-	$(PYTHON) -m pytest services/gateway/tests/integration -m integration
-	$(PYTHON) -m pytest services/orders/tests/integration -m integration
-	$(PYTHON) -m pytest services/payments/tests/integration -m integration
-	$(PYTHON) -m pytest services/inventory/tests/integration -m integration
+	$(PYTHON) -m pytest services/gateway/tests/integration -m integration -rs
+	$(PYTHON) -m pytest services/orders/tests/integration -m integration -rs
+	$(PYTHON) -m pytest services/payments/tests/integration -m integration -rs
+	$(PYTHON) -m pytest services/inventory/tests/integration -m integration -rs
