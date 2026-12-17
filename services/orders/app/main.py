@@ -326,10 +326,8 @@ async def expedite_release_outbox(db: AsyncSession, event_id: str) -> None:
 async def apply_payment_event(
     body: bytes,
     sessions: async_sessionmaker[AsyncSession],
-    inventory_client: httpx.AsyncClient,
-    inventory_url: str,
 ) -> None:
-    """Apply a payment event once; leave failed releases eligible for redelivery."""
+    """Apply a payment event once and enqueue any inventory compensation."""
     event = json.loads(body)
     event_id = str(event["event_id"])
     order_id = str(event["order_id"])
@@ -340,23 +338,30 @@ async def apply_payment_event(
         order = await db.get(Order, order_id)
         if order is None:
             raise ValueError(f"order {order_id} does not exist")
-        db.add(ProcessedEvent(event_id=event_id, processed_at=datetime.now(UTC)))
-        await db.flush()
-        if status == "payment_failed":
-            await db.refresh(order, ["items"])
-            response = await inventory_client.post(
-                f"{inventory_url.rstrip('/')}/release",
-                json={
-                    "order_id": order_id,
-                    "items": [
-                        {"sku": item.sku, "quantity": item.quantity}
-                        for item in order.items
-                    ],
-                },
-                headers={"X-Request-ID": str(event.get("request_id", "system"))},
-            )
-            response.raise_for_status()
+        now = datetime.now(UTC)
+        db.add(ProcessedEvent(event_id=event_id, processed_at=now))
         order.status = status
+        if status == "payment_failed":
+            db.add(
+                OutboxEvent(
+                    event_id=str(uuid4()),
+                    routing_key=INVENTORY_RELEASE_ROUTING_KEY,
+                    payload=json.dumps(
+                        {
+                            "order_id": order_id,
+                            "items": [
+                                {"sku": item.sku, "quantity": item.quantity}
+                                for item in order.items
+                            ],
+                            "request_id": str(event.get("request_id", "system")),
+                        }
+                    ),
+                    created_at=now,
+                    deferred_until=None,
+                    sent_at=None,
+                    attempts=0,
+                )
+            )
         await db.commit()
 
 
@@ -394,12 +399,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         )
 
         async def process_payment_event(body: bytes) -> None:
-            await apply_payment_event(
-                body,
-                sessions,
-                inventory_client,
-                config.inventory_url,
-            )
+            await apply_payment_event(body, sessions)
 
         async def publish_outbox_until_disconnected() -> None:
             connection = await aio_pika.connect_robust(config.rabbitmq_url)

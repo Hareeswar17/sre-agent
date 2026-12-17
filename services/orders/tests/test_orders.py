@@ -395,48 +395,94 @@ async def test_failed_payment_event_releases_once_and_retries_release_failure() 
         httpx.Response(503, request=httpx.Request("POST", "http://inventory/release")),
         httpx.Response(200, request=httpx.Request("POST", "http://inventory/release")),
     ]
-    event = {
+    exchange = AsyncMock()
+    failed_event = {
         "event_id": "event-failed-1",
         "order_id": "00000000-0000-0000-0000-000000000001",
         "status": "failed",
+        "request_id": "failed-payment-request",
+    }
+    completed_event = {
+        "event_id": "event-completed-1",
+        "order_id": "00000000-0000-0000-0000-000000000002",
+        "status": "completed",
     }
     try:
         async with sessions() as db:
-            db.add(
-                Order(
-                    id=event["order_id"],
-                    status="pending",
-                    created_at=datetime.now(UTC),
-                    items=[OrderItem(sku="widget", quantity=2)],
-                )
+            db.add_all(
+                [
+                    Order(
+                        id=failed_event["order_id"],
+                        status="pending",
+                        created_at=datetime.now(UTC),
+                        items=[OrderItem(sku="widget", quantity=2)],
+                    ),
+                    Order(
+                        id=completed_event["order_id"],
+                        status="pending",
+                        created_at=datetime.now(UTC),
+                        items=[OrderItem(sku="gadget", quantity=1)],
+                    ),
+                ]
             )
             await db.commit()
 
-        with pytest.raises(httpx.HTTPStatusError):
-            await apply_payment_event(
-                json.dumps(event).encode(),
-                sessions,
-                inventory_client,
-                "http://inventory",
-            )
-        await apply_payment_event(
-            json.dumps(event).encode(),
-            sessions,
-            inventory_client,
-            "http://inventory",
-        )
-        await apply_payment_event(
-            json.dumps(event).encode(),
-            sessions,
-            inventory_client,
-            "http://inventory",
-        )
+        failed_body = json.dumps(failed_event).encode()
+        await apply_payment_event(failed_body, sessions)
+        await apply_payment_event(failed_body, sessions)
+        await apply_payment_event(json.dumps(completed_event).encode(), sessions)
 
+        inventory_client.post.assert_not_awaited()
         async with sessions() as db:
-            order = await db.get(Order, event["order_id"])
-            processed = await db.get(ProcessedEvent, event["event_id"])
-        assert order is not None and order.status == "payment_failed"
-        assert processed is not None
+            failed_order = await db.get(Order, failed_event["order_id"])
+            completed_order = await db.get(Order, completed_event["order_id"])
+            processed_failed = await db.get(ProcessedEvent, failed_event["event_id"])
+            processed_completed = await db.get(ProcessedEvent, completed_event["event_id"])
+            release_events = list(
+                await db.scalars(
+                    select(OutboxEvent).where(
+                        OutboxEvent.routing_key == INVENTORY_RELEASE_ROUTING_KEY
+                    )
+                )
+            )
+        assert failed_order is not None and failed_order.status == "payment_failed"
+        assert completed_order is not None and completed_order.status == "paid"
+        assert processed_failed is not None
+        assert processed_completed is not None
+        assert len(release_events) == 1
+        release_event = release_events[0]
+        release_payload = json.loads(release_event.payload)
+        assert release_payload == {
+            "order_id": failed_event["order_id"],
+            "items": [{"sku": "widget", "quantity": 2}],
+            "request_id": "failed-payment-request",
+        }
+
+        await publish_pending_outbox(
+            sessions,
+            exchange,
+            inventory_client,
+            "http://inventory",
+        )
+        async with sessions() as db:
+            release_event = await db.get(OutboxEvent, release_event.event_id)
+            assert release_event is not None
+            assert release_event.attempts == 1
+            assert release_event.sent_at is None
+            assert release_event.deferred_until is not None
+            release_event.deferred_until = datetime.now(UTC) - timedelta(seconds=1)
+            await db.commit()
+
+        await publish_pending_outbox(
+            sessions,
+            exchange,
+            inventory_client,
+            "http://inventory",
+        )
+        async with sessions() as db:
+            release_event = await db.get(OutboxEvent, release_event.event_id)
+        assert release_event is not None and release_event.sent_at is not None
+        assert release_event.attempts == 1
         assert inventory_client.post.await_count == 2
     finally:
         await engine.dispose()
