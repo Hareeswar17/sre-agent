@@ -247,42 +247,134 @@ async def test_payment_and_event_commit_once_for_duplicate_order_delivery() -> N
         assert outbox_count == 1
         assert event is not None
         assert json.loads(event.payload)["request_id"] == "payment-event-request"
-        redis.set.assert_has_awaits(
-            [
-                call("payment:order-unique", "processing", nx=True, ex=3600),
-                call("payment:order-unique", "completed", ex=3600),
-            ]
-        )
+        redis.set.assert_awaited_once_with("payment:order-unique", "completed", ex=3600)
     finally:
         await engine.dispose()
 
 
 @pytest.mark.asyncio
-async def test_payment_processing_failure_releases_redis_claim(
+async def test_payment_cancelled_before_commit_can_be_retried(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     engine, sessions = await create_test_database()
     redis = AsyncMock()
-    redis.set.return_value = True
+    redis.set.side_effect = [True, False]
     monkeypatch.setattr(
         "app.main.asyncio.sleep",
-        AsyncMock(side_effect=RuntimeError("charge failed")),
+        AsyncMock(side_effect=[asyncio.CancelledError(), None]),
     )
     try:
         async with sessions() as db:
-            with pytest.raises(RuntimeError, match="charge failed"):
+            with pytest.raises(asyncio.CancelledError):
                 await charge_order_payment(
                     {"order_id": "order-retry"},
                     db,
                     redis,
                     Settings(database_url="sqlite+aiosqlite:///:memory:"),
                 )
-        redis.delete.assert_awaited_once_with("payment:order-retry")
         async with sessions() as db:
             payment_count = await db.scalar(select(func.count()).select_from(Payment))
             outbox_count = await db.scalar(select(func.count()).select_from(OutboxEvent))
         assert payment_count == 0
         assert outbox_count == 0
+
+        async with sessions() as db:
+            result = await charge_order_payment(
+                {"order_id": "order-retry"},
+                db,
+                redis,
+                Settings(database_url="sqlite+aiosqlite:///:memory:"),
+            )
+            payment_count = await db.scalar(select(func.count()).select_from(Payment))
+            outbox_count = await db.scalar(select(func.count()).select_from(OutboxEvent))
+        assert result == "completed"
+        assert payment_count == 1
+        assert outbox_count == 1
+        redis.set.assert_awaited_once_with("payment:order-retry", "completed", ex=3600)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_stale_processing_cache_does_not_drop_payment() -> None:
+    engine, sessions = await create_test_database()
+    redis = AsyncMock()
+    redis.get.return_value = "processing"
+    redis.set.return_value = False
+    try:
+        async with sessions() as db:
+            result = await charge_order_payment(
+                {"order_id": "stale-processing-order"},
+                db,
+                redis,
+                Settings(database_url="sqlite+aiosqlite:///:memory:"),
+            )
+            payment_count = await db.scalar(select(func.count()).select_from(Payment))
+            outbox_count = await db.scalar(select(func.count()).select_from(OutboxEvent))
+        assert result == "completed"
+        assert payment_count == 1
+        assert outbox_count == 1
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_order_deliveries_create_one_payment_and_event(
+    tmp_path: Path,
+) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'concurrent-payments.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    redis = AsyncMock()
+    redis.set.return_value = True
+    settings = Settings(payment_latency_ms=1, payment_failure_rate=0)
+
+    async def process_delivery() -> str:
+        async with sessions() as db:
+            return await charge_order_payment(
+                {"order_id": "concurrent-order"},
+                db,
+                redis,
+                settings,
+            )
+
+    try:
+        results = await asyncio.gather(process_delivery(), process_delivery())
+        assert sorted(results) == ["completed", "duplicate"]
+        async with sessions() as db:
+            payment_count = await db.scalar(select(func.count()).select_from(Payment))
+            outbox_count = await db.scalar(select(func.count()).select_from(OutboxEvent))
+        assert payment_count == 1
+        assert outbox_count == 1
+        redis.set.assert_awaited_once_with("payment:concurrent-order", "completed", ex=3600)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_payment_completes_when_redis_is_unavailable() -> None:
+    engine, sessions = await create_test_database()
+    redis = AsyncMock()
+    redis.set.side_effect = RedisError("redis unavailable")
+    try:
+        async with sessions() as db:
+            result = await charge_order_payment(
+                {"order_id": "redis-unavailable-order"},
+                db,
+                redis,
+                Settings(database_url="sqlite+aiosqlite:///:memory:"),
+            )
+            payment_count = await db.scalar(select(func.count()).select_from(Payment))
+            outbox_count = await db.scalar(select(func.count()).select_from(OutboxEvent))
+        assert result == "completed"
+        assert payment_count == 1
+        assert outbox_count == 1
+        redis.set.assert_awaited_once_with(
+            "payment:redis-unavailable-order",
+            "completed",
+            ex=3600,
+        )
     finally:
         await engine.dispose()
 

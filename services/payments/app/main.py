@@ -257,18 +257,6 @@ async def publish_pending_outbox(
         await db.commit()
 
 
-async def release_processing_key(redis: Redis, order_id: str) -> None:
-    """Release the Redis claim after failed payment processing."""
-    try:
-        await redis.delete(f"payment:{order_id}")
-    except RedisError as exc:
-        logger.error(
-            "payment.redis_processing_key_release_failed",
-            order_id=order_id,
-            error=str(exc),
-        )
-
-
 async def charge_order_payment(
     payload: dict[str, object],
     db: AsyncSession,
@@ -281,65 +269,41 @@ async def charge_order_payment(
     if existing.scalar_one_or_none() is not None:
         return "duplicate"
 
-    try:
-        claimed = await redis.set(f"payment:{order_id}", "processing", nx=True, ex=3600)
-    except RedisError:
-        claimed = True
-    if not claimed:
-        return "duplicate"
-
-    try:
-        await asyncio.sleep(config.payment_latency_ms / 1000)
-        failed = random.random() < max(0.0, min(1.0, config.payment_failure_rate))
-        status = "failed" if failed else "completed"
-        payment = Payment(
-            id=str(uuid4()),
-            order_id=order_id,
-            status=status,
-            created_at=datetime.now(UTC),
+    await asyncio.sleep(config.payment_latency_ms / 1000)
+    failed = random.random() < max(0.0, min(1.0, config.payment_failure_rate))
+    status = "failed" if failed else "completed"
+    payment = Payment(
+        id=str(uuid4()),
+        order_id=order_id,
+        status=status,
+        created_at=datetime.now(UTC),
+    )
+    event: dict[str, object] = {
+        "event_id": str(uuid4()),
+        "order_id": order_id,
+        "payment_id": payment.id,
+        "status": status,
+        "request_id": str(payload.get("request_id", "system")),
+    }
+    db.add(payment)
+    db.add(
+        OutboxEvent(
+            event_id=str(event["event_id"]),
+            routing_key=f"payment.{status}",
+            payload=json.dumps(event),
+            created_at=payment.created_at,
+            sent_at=None,
+            attempts=0,
         )
-        event: dict[str, object] = {
-            "event_id": str(uuid4()),
-            "order_id": order_id,
-            "payment_id": payment.id,
-            "status": status,
-            "request_id": str(payload.get("request_id", "system")),
-        }
-        db.add(payment)
-        db.add(
-            OutboxEvent(
-                event_id=str(event["event_id"]),
-                routing_key=f"payment.{status}",
-                payload=json.dumps(event),
-                created_at=payment.created_at,
-                sent_at=None,
-                attempts=0,
-            )
-        )
+    )
+    try:
         await db.commit()
         await db.refresh(payment)
     except IntegrityError:
         await db.rollback()
-        existing_payment = await db.scalar(select(Payment).where(Payment.order_id == order_id))
-        if existing_payment is not None:
-            try:
-                await redis.set(
-                    f"payment:{order_id}",
-                    existing_payment.status,
-                    ex=3600,
-                )
-            except RedisError as exc:
-                logger.warning(
-                    "payment.redis_update_failed",
-                    order_id=order_id,
-                    error=str(exc),
-                )
-            return "duplicate"
-        await release_processing_key(redis, order_id)
-        raise
+        return "duplicate"
     except Exception:
         await db.rollback()
-        await release_processing_key(redis, order_id)
         raise
 
     try:
