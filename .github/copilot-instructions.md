@@ -13,3 +13,4 @@
 - Run acceptance commands from the repo root exactly as documented.
 - Every failure path that returns an error must also be counted in metrics.
 - When the user says "write notes", update the root `DEVELOPMENT_NOTES.md` with a dated summary of project work since its previous update. Include relevant changes, decisions, commands and test outcomes, problems and resolutions, and next steps; avoid duplication, distinguish verified results from pending work, and never record secrets.
+- Events that must not be lost (compensation, payments) go through the transactional outbox.
