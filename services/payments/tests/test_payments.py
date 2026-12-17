@@ -221,7 +221,9 @@ async def create_test_database() -> tuple[AsyncEngine, async_sessionmaker[AsyncS
 
 
 @pytest.mark.asyncio
-async def test_payment_and_event_commit_once_for_duplicate_order_delivery() -> None:
+async def test_payment_and_event_commit_once_for_duplicate_order_delivery(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     engine, sessions = await create_test_database()
     redis = AsyncMock()
     redis.set.return_value = True
@@ -233,6 +235,9 @@ async def test_payment_and_event_commit_once_for_duplicate_order_delivery() -> N
                 redis,
                 Settings(database_url="sqlite+aiosqlite:///:memory:"),
             ) == "completed"
+        records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        payment_log = next(record for record in records if record["event"] == "payment.processed")
+        assert payment_log["request_id"] == "payment-event-request"
         async with sessions() as db:
             assert await charge_order_payment(
                 {"order_id": "order-unique"},

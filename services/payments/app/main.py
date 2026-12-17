@@ -275,6 +275,21 @@ async def charge_order_payment(
     redis: Redis,
     config: Settings,
 ) -> str:
+    """Bind the event request ID while processing a payment."""
+    request_id = str(payload.get("request_id") or "system")
+    structlog.contextvars.bind_contextvars(request_id=request_id)
+    try:
+        return await _charge_order_payment(payload, db, redis, config)
+    finally:
+        structlog.contextvars.clear_contextvars()
+
+
+async def _charge_order_payment(
+    payload: dict[str, object],
+    db: AsyncSession,
+    redis: Redis,
+    config: Settings,
+) -> str:
     """Save a payment and its outgoing event atomically with order idempotency."""
     order_id = str(payload["order_id"])
     existing = await db.execute(select(Payment).where(Payment.order_id == order_id))

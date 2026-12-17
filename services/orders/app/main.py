@@ -327,8 +327,21 @@ async def apply_payment_event(
     body: bytes,
     sessions: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Apply a payment event once and enqueue any inventory compensation."""
+    """Bind the event request ID while applying a payment event."""
     event = json.loads(body)
+    request_id = str(event.get("request_id") or "system")
+    structlog.contextvars.bind_contextvars(request_id=request_id)
+    try:
+        await _apply_payment_event(event, sessions)
+    finally:
+        structlog.contextvars.clear_contextvars()
+
+
+async def _apply_payment_event(
+    event: dict[str, Any],
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """Apply a payment event once and enqueue any inventory compensation."""
     event_id = str(event["event_id"])
     order_id = str(event["order_id"])
     status = "paid" if event["status"] == "completed" else "payment_failed"
@@ -353,7 +366,7 @@ async def apply_payment_event(
                                 {"sku": item.sku, "quantity": item.quantity}
                                 for item in order.items
                             ],
-                            "request_id": str(event.get("request_id", "system")),
+                            "request_id": str(event.get("request_id") or "system"),
                         }
                     ),
                     created_at=now,
@@ -363,6 +376,12 @@ async def apply_payment_event(
                 )
             )
         await db.commit()
+        logger.info(
+            "order.payment_event_applied",
+            event_id=event_id,
+            order_id=order_id,
+            status=status,
+        )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

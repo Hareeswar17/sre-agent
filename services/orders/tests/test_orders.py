@@ -388,7 +388,9 @@ async def test_outbox_failure_defers_row_and_continues_to_later_events() -> None
 
 
 @pytest.mark.asyncio
-async def test_failed_payment_event_releases_once_and_retries_release_failure() -> None:
+async def test_failed_payment_event_releases_once_and_retries_release_failure(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     engine, sessions = await create_test_database()
     inventory_client = AsyncMock()
     inventory_client.post.side_effect = [
@@ -429,6 +431,11 @@ async def test_failed_payment_event_releases_once_and_retries_release_failure() 
 
         failed_body = json.dumps(failed_event).encode()
         await apply_payment_event(failed_body, sessions)
+        records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        applied_log = next(
+            record for record in records if record["event"] == "order.payment_event_applied"
+        )
+        assert applied_log["request_id"] == "failed-payment-request"
         await apply_payment_event(failed_body, sessions)
         await apply_payment_event(json.dumps(completed_event).encode(), sessions)
 
