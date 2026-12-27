@@ -426,7 +426,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.headers["X-Request-ID"] = request_id
             REQUESTS.labels(request.method, route, str(response.status_code)).inc()
             LATENCY.labels(request.method, route).observe(time.perf_counter() - start)
-            logger.info("request.completed", request_id=request_id, route=route, status=response.status_code)
+            logger.info(
+                "request.completed", request_id=request_id, route=route, status=response.status_code
+            )
             return response
         except Exception:
             route = route_template(request)

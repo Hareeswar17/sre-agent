@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from starlette.middleware.base import RequestResponseEndpoint
 
 
 def add_service_context(
@@ -72,13 +73,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="SRE-Agent Gateway", lifespan=lifespan)
 
     @app.middleware("http")
-    async def observe_request(request: Request, call_next: object) -> Response:
+    async def observe_request(
+        request: Request,
+        call_next: RequestResponseEndpoint,
+    ) -> Response:
         request_id = request.headers.get("X-Request-ID") or str(uuid4())
         request.state.request_id = request_id
         structlog.contextvars.bind_contextvars(request_id=request_id)
         start = time.perf_counter()
         try:
-            response = await call_next(request)  # type: ignore[operator]
+            response = await call_next(request)
             route = route_template(request)
             response.headers["X-Request-ID"] = request_id
             REQUESTS.labels(request.method, route, str(response.status_code)).inc()

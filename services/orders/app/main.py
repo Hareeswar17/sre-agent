@@ -18,7 +18,7 @@ import httpx
 import structlog
 from aio_pika.exceptions import AMQPError
 from alembic.config import Config
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic import BaseModel, Field
@@ -28,6 +28,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from starlette.middleware.base import RequestResponseEndpoint
 
 from alembic import command
 
@@ -104,14 +105,13 @@ class Order(Base):
 
 
 class OrderItem(Base):
-
     """Item belonging to an order."""
 
     __tablename__ = "order_items"
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"))
     sku: Mapped[str] = mapped_column(String(128))
-    quantity: Mapped[int]
+    quantity: Mapped[int] = mapped_column(Integer)
 
 
 class OutboxEvent(Base):
@@ -280,7 +280,9 @@ async def publish_pending_outbox(
                 payload = json.loads(event.payload)
                 if event.routing_key == INVENTORY_RELEASE_ROUTING_KEY:
                     if inventory_client is None or inventory_url is None:
-                        raise RuntimeError("inventory client and URL are required for release events")
+                        raise RuntimeError(
+                            "inventory client and URL are required for release events"
+                        )
                     response = await inventory_client.post(
                         f"{inventory_url.rstrip('/')}/release",
                         json=payload,
@@ -363,8 +365,7 @@ async def _apply_payment_event(
                         {
                             "order_id": order_id,
                             "items": [
-                                {"sku": item.sku, "quantity": item.quantity}
-                                for item in order.items
+                                {"sku": item.sku, "quantity": item.quantity} for item in order.items
                             ],
                             "request_id": str(event.get("request_id") or "system"),
                         }
@@ -436,9 +437,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         nonlocal event_task, outbox_task
         if not config.database_url.startswith("sqlite"):
-            event_task = asyncio.create_task(
-                run_consumer_with_backoff(consume_payment_events)
-            )
+            event_task = asyncio.create_task(run_consumer_with_backoff(consume_payment_events))
         outbox_task = asyncio.create_task(
             run_consumer_with_backoff(publish_outbox_until_disconnected)
         )
@@ -458,13 +457,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield db
 
     @app.middleware("http")
-    async def observe_request(request: Request, call_next: object) -> object:
+    async def observe_request(
+        request: Request,
+        call_next: RequestResponseEndpoint,
+    ) -> Response:
         request_id = request.headers.get("X-Request-ID") or str(uuid4())
         request.state.request_id = request_id
         structlog.contextvars.bind_contextvars(request_id=request_id)
         start = time.perf_counter()
         try:
-            response = await call_next(request)  # type: ignore[operator]
+            response = await call_next(request)
             route = route_template(request)
             response.headers["X-Request-ID"] = request_id
             REQUESTS.labels(request.method, route, str(response.status_code)).inc()

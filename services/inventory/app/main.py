@@ -87,9 +87,7 @@ class Reservation(Base):
     """Records the stock held or cancelled for an order item."""
 
     __tablename__ = "reservations"
-    __table_args__ = (
-        UniqueConstraint("order_id", "sku", name="uq_reservations_order_sku"),
-    )
+    __table_args__ = (UniqueConstraint("order_id", "sku", name="uq_reservations_order_sku"),)
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     order_id: Mapped[str] = mapped_column(String(128), index=True)
     sku: Mapped[str] = mapped_column(String(128))
@@ -163,7 +161,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.headers["X-Request-ID"] = request_id
             REQUESTS.labels(request.method, route, str(response.status_code)).inc()
             LATENCY.labels(request.method, route).observe(time.perf_counter() - start)
-            logger.info("request.completed", request_id=request_id, route=route, status=response.status_code)
+            logger.info(
+                "request.completed", request_id=request_id, route=route, status=response.status_code
+            )
             return response
         except Exception:
             route = route_template(request)
@@ -197,7 +197,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     @app.post("/stock/{sku}", response_model=StockOutput)
-    async def set_stock(sku: str, payload: StockInput, db: AsyncSession = Depends(session)) -> Stock:  # noqa: B008
+    async def set_stock(
+        sku: str,
+        payload: StockInput,
+        db: AsyncSession = Depends(session),  # noqa: B008
+    ) -> Stock:
         stock = await db.get(Stock, sku)
         if stock is None:
             stock = Stock(sku=sku, quantity=payload.quantity)
@@ -207,7 +211,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await db.commit()
         await db.refresh(stock)
         try:
-            await redis.set(f"stock:{sku}", str(payload.quantity), ex=config.stock_cache_ttl_seconds)
+            await redis.set(
+                f"stock:{sku}", str(payload.quantity), ex=config.stock_cache_ttl_seconds
+            )
         except RedisError as exc:
             logger.warning("inventory.redis_cache_write_failed", sku=sku, error=str(exc))
         return stock
@@ -234,17 +240,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return StockOutput(sku=sku, quantity=stock.quantity)
 
     @app.post("/reserve", response_model=ReservationOutput)
-    async def reserve(payload: ReservationInput, db: AsyncSession = Depends(session)) -> ReservationOutput:  # noqa: B008
+    async def reserve(
+        payload: ReservationInput,
+        db: AsyncSession = Depends(session),  # noqa: B008
+    ) -> ReservationOutput:
         quantities = combine_quantities(payload.items)
         existing = list(
-            await db.scalars(
-                select(Reservation).where(Reservation.order_id == payload.order_id)
-            )
+            await db.scalars(select(Reservation).where(Reservation.order_id == payload.order_id))
         )
         if existing:
             if all(reservation.status == "reserved" for reservation in existing):
                 return ReservationOutput(order_id=payload.order_id, status="reserved")
-            raise HTTPException(status_code=409, detail="order reservation was cancelled or released")
+            raise HTTPException(
+                status_code=409, detail="order reservation was cancelled or released"
+            )
 
         try:
             for sku, quantity in quantities.items():
@@ -291,11 +300,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return ReservationOutput(order_id=payload.order_id, status="reserved")
 
     @app.post("/release", response_model=ReservationOutput)
-    async def release(payload: ReservationInput, db: AsyncSession = Depends(session)) -> ReservationOutput:  # noqa: B008
+    async def release(
+        payload: ReservationInput,
+        db: AsyncSession = Depends(session),  # noqa: B008
+    ) -> ReservationOutput:
         reservations = list(
-            await db.scalars(
-                select(Reservation).where(Reservation.order_id == payload.order_id)
-            )
+            await db.scalars(select(Reservation).where(Reservation.order_id == payload.order_id))
         )
         if not reservations:
             for sku in combine_quantities(payload.items):
