@@ -126,8 +126,49 @@ jobs:
       - name: Wait for Gateway API route
         run: |
           kubectl wait --for=condition=Accepted --timeout=120s gatewayclass/shop
-          kubectl wait --for=condition=Accepted --timeout=120s httproute/shop-gateway -n shop
-          kubectl wait --for=condition=ResolvedRefs --timeout=120s httproute/shop-gateway -n shop
+          route_status=""
+          for attempt in {1..60}; do
+            route_status="$(
+              kubectl get httproute shop-gateway -n shop -o json |
+                python -c '
+          import json
+          import sys
+
+          route = json.load(sys.stdin)
+          parent = next(
+              (
+                  item
+                  for item in route.get("status", {}).get("parents", [])
+                  if item.get("parentRef", {}).get("name") == "shop"
+                  and item.get("parentRef", {}).get("sectionName") == "http"
+                  and item.get("controllerName")
+                  == "gateway.envoyproxy.io/gatewayclass-controller"
+              ),
+              {},
+          )
+          conditions = {
+              condition.get("type"): condition.get("status")
+              for condition in parent.get("conditions", [])
+          }
+          print(
+              "{} {}".format(
+                  conditions.get("Accepted", ""),
+                  conditions.get("ResolvedRefs", ""),
+              )
+          )
+          ' 2>/dev/null || true
+            )"
+            if [[ "$route_status" == "True True" ]]; then
+              echo "HTTPRoute is accepted and its references are resolved."
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$route_status" != "True True" ]]; then
+            echo "HTTPRoute did not become accepted with resolved references: ${route_status:-no status}" >&2
+            kubectl get httproute shop-gateway -n shop -o yaml
+            exit 1
+          fi
           for attempt in {1..60}; do
             envoy_service="$(kubectl get service -n envoy-gateway-system \
               -l 'gateway.envoyproxy.io/owning-gateway-namespace=shop,gateway.envoyproxy.io/owning-gateway-name=shop' \
@@ -175,6 +216,9 @@ jobs:
           kubectl get pods --all-namespaces -o wide > "$diagnostics/pods.txt" 2>&1 || true
           kubectl get events --all-namespaces --sort-by=.metadata.creationTimestamp \
             > "$diagnostics/events.txt" 2>&1 || true
+          kubectl get gatewayclass -o yaml > "$diagnostics/gatewayclasses.txt" 2>&1 || true
+          kubectl get gateways,httproutes --all-namespaces -o yaml \
+            > "$diagnostics/gateway-api-resources.txt" 2>&1 || true
           while read -r namespace pod; do
             [[ -z "$namespace" || -z "$pod" ]] && continue
             {
