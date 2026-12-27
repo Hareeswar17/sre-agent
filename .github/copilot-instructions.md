@@ -14,3 +14,10 @@
 - Every failure path that returns an error must also be counted in metrics.
 - When the user says "write notes", update the root `DEVELOPMENT_NOTES.md` with a dated summary of project work since its previous update. Include relevant changes, decisions, commands and test outcomes, problems and resolutions, and next steps; avoid duplication, distinguish verified results from pending work, and never record secrets.
 - Events that must not be lost (compensation, payments) go through the transactional outbox.
+
+## Approval rules (single source; skills refer here)
+- Every cluster write needs a token from the approvals store, bound to `incident_id + action + target + canonical params hash`, short-lived and single-use.
+- Consume the token atomically BEFORE executing (one conditional database update). If no row changes, do not execute.
+- Proposed default, confirm in an ADR: auto-approval (non-production only, explicitly enabled) issues the same token, with approver `policy:auto`.
+- Proposed default, confirm in an ADR: an approval also covers the rollback shown on the card, as a second single-use token bound to the exact rollback parameters, usable only after failed verification and exempt from cooldown and action-count limits. A rollback not shown on the card needs new approval.
+- Redact secrets and personal data from logs and tool output before sending them to an LLM, Slack, Langfuse or the audit log.

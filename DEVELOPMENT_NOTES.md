@@ -42,8 +42,10 @@ a warning, not a test failure.
   when payment fails.
 - **Inventory**: owns stock quantities, handles stock lookup/reserve/release,
   and uses Redis as a cache with PostgreSQL as the source of truth.
-- **Payments**: consumes `order.created`, simulates a charge, uses Redis
-  idempotency keys, stores payment records, and publishes payment results.
+- **Payments**: consumes `order.created`, simulates a charge, uses the database
+  unique constraint on `payments.order_id` as the idempotency authority, caches
+  final payment status in Redis, stores payment records, and publishes payment
+  results.
 
 Intended event flow:
 
@@ -328,4 +330,92 @@ tests. The current service test suites still completed successfully.
 
 - When Docker is available, run the container-backed tests for database,
   broker, Redis, and concurrency behavior.
+- Each future schema change must include a new Alembic migration.
+
+## Work update — 2026-12-18
+
+### Completed
+
+- Reviewed the project instructions, architecture, ADRs 0001–0003, existing
+  development notes, and all four service entrypoints. No numbered
+  implementation task was included, so no service code was changed.
+- Corrected the Payments summary above: the database unique constraint on
+  `payments.order_id` is the idempotency authority; Redis caches final payment
+  status only.
+
+### Validation and issue resolution
+
+- `make test` initially failed during Gateway collection because the default
+  Conda Python lacked `structlog`. Running the same four separate pytest suites
+  through `.venv` with `make test PYTHON=.venv/Scripts/python.exe` passed:
+  Gateway 12, Orders 17, Payments 20, and Inventory 17 (66 total). Starlette
+  and Alembic deprecation warnings were reported.
+- `ruff check services` failed on B008/RUF100 in the pre-existing modified
+  `services/inventory/app/main.py` handlers `set_stock`, `reserve`, and
+  `release`; those service edits were left untouched.
+- The requested `mypy` command under the default Python lacked project
+  dependencies. The equivalent `.venv/Scripts/mypy.exe` command passed for all
+  8 app source files.
+- No commit was created because the required Ruff check did not pass.
+
+### Next steps
+
+- Review the existing Inventory `noqa` placement and rerun all required checks
+  before committing this notes update.
+
+## Work update — 2026-12-27
+
+### Completed
+
+- Added approval safety rules to `.github/copilot-instructions.md`.
+- Reviewed the complete tracked repository and confirmed the core platform is
+  implemented across Gateway, Orders, Payments, and Inventory.
+- Loaded and reviewed the repository's development, requirements, distributed
+  systems, testing, engineering review, security, DevOps, RAG, MCP, and LangGraph
+  skill guides.
+- Corrected the stale development notes that claimed Docker Compose was absent:
+  `docker-compose.yml` is present and provides PostgreSQL, Redis, RabbitMQ, and
+  the four services.
+
+### Validation
+
+- Re-ran the four separate service suites with
+  `.venv/Scripts/python.exe -m pytest services/<service>/tests -q`:
+  Gateway 12 passed, Orders 15 passed with 2 skipped, Payments 18 passed with
+  2 skipped, and Inventory 15 passed with 2 skipped (60 passed, 6 skipped).
+- `python -m ruff check services` passed.
+- `python -m mypy --explicit-package-bases services/gateway/app
+  services/orders/app services/payments/app services/inventory/app` passed for
+  all eight application source files.
+- `git diff --check` passed.
+- Docker Engine and Compose were initially unavailable during the review, then
+  became available and were verified with `docker version` and
+  `docker compose version`.
+- `make up PYTHON=.venv/Scripts/python.exe` built and started the Compose stack;
+  PostgreSQL, Redis, RabbitMQ, Gateway, Orders, Payments, and Inventory all
+  became healthy.
+- `make smoke PYTHON=.venv/Scripts/python.exe` passed: the order reached paid
+  status and widget stock reached quantity 99.
+- `make integration PYTHON=.venv/Scripts/python.exe` passed all container
+  suites: Gateway 1, Orders 2, Payments 2, and Inventory 2 tests (7 total).
+  This exercised real PostgreSQL migrations, RabbitMQ duplicate delivery and
+  compensation paths, and parallel inventory reservations.
+- Stopped the Compose stack and removed its containers, network, and volume
+  with `make down`.
+
+### Repository status
+
+- The worktree contains uncommitted source and documentation changes; no files
+  were committed during this review.
+- The later project-plan areas for Kubernetes, Terraform, CI/CD, monitoring,
+  chaos, MCP servers, RAG, LangGraph, Slack approvals, and evaluations remain
+  unapplied.
+
+### Next steps
+
+- Before starting a new implementation phase, decide which project-plan gate or
+  phase should be addressed first.
+- Docker Compose startup, smoke, and integration checks are verified; Gate 1
+  still requires the planned Kubernetes deployment, CI, and rollback workflow
+  checks before moving to Phase 2.
 - Each future schema change must include a new Alembic migration.
