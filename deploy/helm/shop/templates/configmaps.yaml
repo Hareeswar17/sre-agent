@@ -1,0 +1,24 @@
+{{- $root := . -}}
+{{- range $name, $service := .Values.services }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "shop.fullname" $root }}-{{ $name }}-config
+  labels:
+    {{- include "shop.labels" (dict "root" $root "component" $name) | nindent 4 }}
+data:
+  {{- range $key, $value := $service.config }}
+  {{ $key }}: {{ tpl $value $root | quote }}
+  {{- end }}
+---
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "shop.fullname" . }}-postgres-init
+  labels:
+    {{- include "shop.labels" (dict "root" . "component" "postgres") | nindent 4 }}
+data:
+  01-create-service-databases.sql: |
+    CREATE DATABASE payments;
+    CREATE DATABASE inventory;

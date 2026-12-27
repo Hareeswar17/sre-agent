@@ -1,0 +1,92 @@
+{{- $root := . -}}
+{{- range $name, $service := .Values.services }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "shop.fullname" $root }}-{{ $name }}
+  labels:
+    {{- include "shop.labels" (dict "root" $root "component" $name) | nindent 4 }}
+spec:
+  replicas: {{ $service.replicaCount | default 1 }}
+  {{- if or (eq $name "orders") (eq $name "payments") (eq $name "inventory") }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "shop.selectorLabels" (dict "root" $root "component" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "shop.labels" (dict "root" $root "component" $name) | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8000"
+    spec:
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: "{{ $service.image.repository }}:{{ $service.image.tag }}"
+          imagePullPolicy: {{ $service.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "shop.fullname" $root }}-{{ $name }}-config
+          {{- if $service.secretEnv }}
+          env:
+            {{- range $key := $service.secretEnv }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "shop.fullname" $root }}-credentials
+                  key: {{ if eq $key "DATABASE_URL" }}{{ if eq $name "orders" }}ORDERS_DATABASE_URL{{ else if eq $name "payments" }}PAYMENTS_DATABASE_URL{{ else }}INVENTORY_DATABASE_URL{{ end }}{{ else }}{{ $key }}{{ end }}
+            {{- end }}
+          {{- end }}
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            {{- toYaml $service.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "shop.fullname" $root }}-{{ $name }}
+  labels:
+    {{- include "shop.labels" (dict "root" $root "component" $name) | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "shop.selectorLabels" (dict "root" $root "component" $name) | nindent 4 }}
+---
+{{- end }}

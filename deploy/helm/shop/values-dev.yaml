@@ -1,0 +1,28 @@
+# Local-only credentials matching the Docker Compose development defaults.
+credentials:
+  postgresUsername: sre_agent
+  postgresPassword: sre_agent_dev_only
+  rabbitmqUsername: sre_agent
+  rabbitmqPassword: sre_agent_dev_only
+
+services:
+  gateway:
+    image:
+      repository: sre-agent/gateway
+      tag: dev
+      pullPolicy: IfNotPresent
+  orders:
+    image:
+      repository: sre-agent/orders
+      tag: dev
+      pullPolicy: IfNotPresent
+  payments:
+    image:
+      repository: sre-agent/payments
+      tag: dev
+      pullPolicy: IfNotPresent
+  inventory:
+    image:
+      repository: sre-agent/inventory
+      tag: dev
+      pullPolicy: IfNotPresent

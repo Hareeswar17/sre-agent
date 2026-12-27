@@ -1,0 +1,120 @@
+appVersion: "0.1.0"
+
+imagePullSecrets: []
+
+services:
+  gateway:
+    replicaCount: 1
+    image:
+      repository: sre-agent/gateway
+      tag: latest
+      pullPolicy: IfNotPresent
+    config:
+      ORDERS_URL: 'http://{{ include "shop.fullname" . }}-orders:8000'
+    secretEnv: []
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+  orders:
+    replicaCount: 1
+    image:
+      repository: sre-agent/orders
+      tag: latest
+      pullPolicy: IfNotPresent
+    config:
+      INVENTORY_URL: 'http://{{ include "shop.fullname" . }}-inventory:8000'
+    secretEnv:
+      - DATABASE_URL
+      - RABBITMQ_URL
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+  payments:
+    replicaCount: 1
+    image:
+      repository: sre-agent/payments
+      tag: latest
+      pullPolicy: IfNotPresent
+    config:
+      REDIS_URL: 'redis://{{ include "shop.fullname" . }}-redis:6379/0'
+      PAYMENT_LATENCY_MS: "0"
+      PAYMENT_FAILURE_RATE: "0"
+    secretEnv:
+      - DATABASE_URL
+      - RABBITMQ_URL
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+  inventory:
+    replicaCount: 1
+    image:
+      repository: sre-agent/inventory
+      tag: latest
+      pullPolicy: IfNotPresent
+    config:
+      REDIS_URL: 'redis://{{ include "shop.fullname" . }}-redis:6379/0'
+    secretEnv:
+      - DATABASE_URL
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+credentials:
+  postgresUsername: ""
+  postgresPassword: ""
+  rabbitmqUsername: ""
+  rabbitmqPassword: ""
+
+stateful:
+  postgres:
+    image: postgres:16
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+    persistence:
+      size: 8Gi
+      storageClassName: ""
+  redis:
+    image: redis:7
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+    persistence:
+      size: 2Gi
+      storageClassName: ""
+  rabbitmq:
+    image: rabbitmq:3-management
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+    persistence:
+      size: 4Gi
+      storageClassName: ""

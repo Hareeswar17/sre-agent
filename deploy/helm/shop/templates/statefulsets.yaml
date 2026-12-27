@@ -1,0 +1,173 @@
+{{- $root := . -}}
+{{- range $name, $service := .Values.stateful }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "shop.fullname" $root }}-{{ $name }}
+  labels:
+    {{- include "shop.labels" (dict "root" $root "component" $name) | nindent 4 }}
+spec:
+  clusterIP: None
+  ports:
+    {{- if eq $name "postgres" }}
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+    {{- else if eq $name "redis" }}
+    - name: redis
+      port: 6379
+      targetPort: redis
+    {{- else }}
+    - name: amqp
+      port: 5672
+      targetPort: amqp
+    - name: management
+      port: 15672
+      targetPort: management
+    {{- end }}
+  selector:
+    {{- include "shop.selectorLabels" (dict "root" $root "component" $name) | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "shop.fullname" $root }}-{{ $name }}
+  labels:
+    {{- include "shop.labels" (dict "root" $root "component" $name) | nindent 4 }}
+spec:
+  serviceName: {{ include "shop.fullname" $root }}-{{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "shop.selectorLabels" (dict "root" $root "component" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "shop.labels" (dict "root" $root "component" $name) | nindent 8 }}
+    spec:
+      containers:
+        - name: {{ $name }}
+          image: {{ $service.image | quote }}
+          {{- if eq $name "postgres" }}
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "shop.fullname" $root }}-credentials
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "shop.fullname" $root }}-credentials
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_DB
+              value: orders
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", "$(POSTGRES_USER)", "-d", "orders"]
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "$(POSTGRES_USER)", "-d", "orders"]
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "$(POSTGRES_USER)", "-d", "orders"]
+            periodSeconds: 5
+            failureThreshold: 3
+          {{- else if eq $name "redis" }}
+          ports:
+            - name: redis
+              containerPort: 6379
+              protocol: TCP
+          command: ["redis-server", "--appendonly", "yes"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          startupProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            periodSeconds: 5
+            failureThreshold: 3
+          {{- else }}
+          ports:
+            - name: amqp
+              containerPort: 5672
+              protocol: TCP
+            - name: management
+              containerPort: 15672
+              protocol: TCP
+          env:
+            - name: RABBITMQ_DEFAULT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "shop.fullname" $root }}-credentials
+                  key: RABBITMQ_DEFAULT_USER
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "shop.fullname" $root }}-credentials
+                  key: RABBITMQ_DEFAULT_PASS
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/rabbitmq
+          startupProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "ping"]
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "ping"]
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "ping"]
+            periodSeconds: 5
+            failureThreshold: 3
+          {{- end }}
+          resources:
+            {{- toYaml $service.resources | nindent 12 }}
+      {{- if eq $name "postgres" }}
+      volumes:
+        - name: init
+          configMap:
+            name: {{ include "shop.fullname" $root }}-postgres-init
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- with $service.persistence.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $service.persistence.size }}
+---
+{{- end }}
