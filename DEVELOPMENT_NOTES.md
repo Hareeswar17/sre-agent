@@ -3,33 +3,27 @@
 Personal setup and troubleshooting notes for returning to this project after a
 break or setting it up on another Windows machine.
 
-## Add notes at the end of a work session
+## Session memory
 
-When ready to save a session's project progress, tell Copilot:
-
-```text
-write notes
-```
-
-The repository instruction in `.github/copilot-instructions.md` directs
-Copilot to update this file with a dated summary of work, decisions, commands
-and test results, problems and resolutions, and next steps. It should avoid
-repeating existing setup guidance and should not include secrets.
+At session start, read [Project Status](docs/STATUS.md) and the
+[ADR index](docs/adr/README.md), then read only the files listed for the task.
+This file is the setup and troubleshooting guide plus historical notes; it is
+not the current status source.
 
 ## Project status and key files
 
-- [README.md](./README.md) summarizes the services and the basic test setup.
-- [PROJECT_PLAN.md](./PROJECT_PLAN.md) describes the intended project milestones.
-- [docs/architecture.md](./docs/architecture.md) describes service APIs and events.
-- [docs/adr/0002-day-two-state-and-events.md](./docs/adr/0002-day-two-state-and-events.md)
-  records the Day 2 persistence and event decisions.
-- [Makefile](./Makefile) includes service/script tests, lint/format, Compose,
-  Helm, local kind, smoke, and one-command `deploy` targets.
+- [docs/STATUS.md](./docs/STATUS.md) is the current phase, verification, known
+  problems, open decisions, and next-task source.
+- [docs/adr/README.md](./docs/adr/README.md) indexes accepted design decisions.
+- [README.md](./README.md) summarizes the services and local setup.
+- [PROJECT_PLAN.md](./PROJECT_PLAN.md) describes intended milestones; read only
+  the section relevant to the task, never the whole plan at session start.
+- [docs/architecture.md](./docs/architecture.md) describes the implemented
+  platform and links to decision records.
+- [Makefile](./Makefile) includes test, lint/format, Compose, Helm, local kind,
+  smoke, and one-command deployment targets.
 - `docker-compose.yml` provides the four services plus PostgreSQL, Redis, and
   RabbitMQ for local end-to-end checks.
-- The latest recorded service suites contain 66 passes with no skips; the
-  operational-script suite contains 14 passing tests. Detailed command results
-  are recorded in the latest dated update below.
 
 ## What the four services do
 
@@ -275,10 +269,9 @@ tests. The current service test suites still completed successfully.
 
 ## What has been verified
 
-The latest exact command results are in the 2026-12-28 Day 7 update below.
-Local service, script, lint, type, chart, Terraform, and kind deployment checks
-were run. The GitHub-hosted CI/deploy workflows and manual rollback workflow
-still need to be exercised in GitHub Actions.
+Current Gate 1 state and run links are in [docs/STATUS.md](./docs/STATUS.md).
+The dated entries below preserve the status and command history as it was
+recorded at each point in time.
 
 ## Work update — 2026-12-14
 
@@ -641,3 +634,12 @@ services/orders/app services/payments/app services/inventory/app scripts`:
   rollback are exercised in GitHub Actions with GHCR access.
 
 - CI and the first Deploy run passed on main.
+
+## 2026-12-28 — Gate 1 status correction
+
+Gate 1 is now verified: hosted CI, Deploy, and rollback passed on GitHub. This
+supersedes the earlier pending/unverified statements in the historical entries
+above. Current evidence links and the Phase 2, Day 8 next task are maintained
+in [docs/STATUS.md](./docs/STATUS.md). The documentation pass verified
+referenced paths and Make targets and ran `git diff --check`; it did not rerun
+application or infrastructure acceptance commands.

@@ -1,4 +1,5 @@
 # Project rules for Copilot
+
 - Python 3.11, type hints everywhere, ruff-clean, mypy-clean.
 - Every service exposes: GET /healthz, GET /readyz, GET /metrics (Prometheus), structured JSON logs with request_id.
 - Every new module needs pytest tests. Do not leave TODOs without tests.
@@ -12,10 +13,20 @@
 - Idempotency and duplicate checks must use the database as the source of truth, never a cache alone.
 - Run acceptance commands from the repo root exactly as documented.
 - Every failure path that returns an error must also be counted in metrics.
-- When the user says "write notes", update the root `DEVELOPMENT_NOTES.md` with a dated summary of project work since its previous update. Include relevant changes, decisions, commands and test outcomes, problems and resolutions, and next steps; avoid duplication, distinguish verified results from pending work, and never record secrets.
+
+## Low-context session memory
+
+- At session start, read `docs/STATUS.md` and `docs/adr/README.md`, then only the files listed for the task. Never load all of `PROJECT_PLAN.md`.
+- Restate the task and constraints in five lines before editing.
+- When a decision is made, record it immediately in an ADR and its index row, not at session end. Never guess a decision; ask the owner.
+- After each finished task, update `docs/STATUS.md`.
+- On "end session", rewrite `docs/STATUS.md` from `git diff` and real command output. Mark anything not run as "unverified".
+- Code is the truth for what exists, ADRs explain why, and STATUS says what is next. If they conflict, tell the owner instead of choosing silently.
+- Keep each fact in one file and link to it elsewhere. Never put secrets in any file.
 - Events that must not be lost (compensation, payments) go through the transactional outbox.
 
 ## Approval rules (single source; skills refer here)
+
 - Every cluster write needs a token from the approvals store, bound to `incident_id + action + target + canonical params hash`, short-lived and single-use.
 - Consume the token atomically BEFORE executing (one conditional database update). If no row changes, do not execute.
 - Proposed default, confirm in an ADR: auto-approval (non-production only, explicitly enabled) issues the same token, with approver `policy:auto`.
