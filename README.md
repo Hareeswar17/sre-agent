@@ -33,13 +33,15 @@ Run tests from the repository root with `make test`. The target runs each
 service's pytest suite separately to avoid import-name collisions between the
 services' `tests` packages.
 
-Configuration is supplied through environment variables. No credentials are
-stored in the repository. The services use `DATABASE_URL`, `RABBITMQ_URL`, and
-`REDIS_URL` where applicable; payments also supports `PAYMENT_LATENCY_MS` and
-`PAYMENT_FAILURE_RATE`.
+Configuration is supplied through environment variables. The local Compose
+and development Helm configurations contain development-only credential
+defaults; production credentials are not included. The services use
+`DATABASE_URL`, `RABBITMQ_URL`, and `REDIS_URL` where applicable; payments also
+supports `PAYMENT_LATENCY_MS` and `PAYMENT_FAILURE_RATE`.
 
-Persistence and event decisions are documented in
-[the architecture](docs/architecture.md) and [the ADRs](docs/adr/).
+Persistence and event contracts are documented in
+[the architecture](docs/architecture.md); design decisions are indexed in the
+[ADR index](docs/adr/README.md).
 
 ## Local Kubernetes with kind
 
@@ -73,8 +75,8 @@ Verified locally on 2026-12-28 with
 `make deploy PYTHON=.venv/Scripts/python.exe`: all three kind nodes were Ready,
 all four app Deployments and three stateful dependency StatefulSets rolled out,
 the HTTPRoute reported `Accepted=True` and `ResolvedRefs=True`, and the smoke
-test passed with the order paid and widget stock at 99. GitHub-hosted CI and
-rollback workflow runs are separate checks and have not been verified here.
+test passed with the order paid and widget stock at 99. Current Gate 1 status
+and GitHub Actions run links are maintained in [Project Status](docs/STATUS.md).
 
 The local cluster remains running after a successful deploy; running the
 command again reuses the Terraform/Helm deployment. `make cluster-down` removes
@@ -121,8 +123,8 @@ migration; it never runs database downgrades. The workflow installs current-main
 images, smoke tests, updates only the selected service with `--reuse-values`,
 checks the deployed image tags, and smoke tests again. See
 [ADR 0007](docs/adr/0007-ephemeral-image-rollback.md) for its limits. The
-workflow definition and local validation tests are present; a GitHub-hosted
-rollback run has not yet been observed.
+workflow definition and local validation tests are present. The current
+hosted rollback result is recorded in [Project Status](docs/STATUS.md).
 
 The deployment uses `GITHUB_TOKEN` with job-scoped `packages: write` for image
 publishing and `packages: read` for deployment. If a GHCR package is private,

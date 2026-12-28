@@ -3,5 +3,8 @@
 Status: Accepted
 
 Inventory owns stock quantities in PostgreSQL, with Redis used only as a
-read-through cache. Payments owns payment records in PostgreSQL and uses Redis
-for idempotency keys. RabbitMQ carries order and payment events between services.
+read-through cache. Payments owns payment records in PostgreSQL; the database
+uniqueness constraint is the idempotency authority, as detailed in
+[ADR 0003](0003-reliability-and-idempotency.md).
+Redis caches final payment status only. RabbitMQ carries order and payment events
+between services.
