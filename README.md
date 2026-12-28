@@ -53,54 +53,33 @@ generated kubeconfig stay at ignored paths inside `infra/terraform`; commit
 `infra/terraform/.terraform.lock.hcl` to pin provider selections.
 
 From Windows PowerShell at the repository root, with Docker Desktop, Terraform,
-kind, Helm, kubectl, and GNU Make on `PATH`, run:
+kind, Helm, kubectl, GNU Make, and the project Python dependencies available,
+run the complete local deployment with one command:
 
 ```powershell
-make cluster-up
-$env:KUBECONFIG = terraform -chdir=infra/terraform output -raw kubeconfig_path
-make images-build
-make images-load
-make shop-install
-kubectl get nodes
-kubectl get pods -n shop
+make deploy PYTHON=.venv/Scripts/python.exe
 ```
 
-The shop chart is deliberately installed by Helm rather than Terraform:
-images must be built and loaded into kind before the chart is installed. Kind
-does not provide a LoadBalancer implementation, so port-forward the generated
-Envoy Service for the shop flow smoke test. In one additional PowerShell
-window at the repository root, inspect the route conditions and start the
-Envoy port-forward:
+`make deploy` invokes the existing `cluster-up`, `images-build`, `images-load`,
+and `shop-install` targets in order. Its Python orchestration then waits for
+all app Deployments and stateful dependency StatefulSets, waits for the
+`shop-gateway` HTTPRoute to report `Accepted=True` and `ResolvedRefs=True`, waits
+for the Envoy data-plane Service, port-forwards Envoy to `localhost:8080` and
+Inventory to `localhost:8004`, and runs `scripts/smoke.py`. Port-forwards are
+stopped even when readiness or smoke testing fails. On failure, the command
+prints pod status, events, and available pod logs and exits non-zero.
 
-```powershell
-$env:KUBECONFIG = terraform -chdir=infra/terraform output -raw kubeconfig_path
-kubectl get httproute shop-gateway -n shop -o yaml
-$env:ENVOY_SERVICE = kubectl get service -n envoy-gateway-system -l 'gateway.envoyproxy.io/owning-gateway-namespace=shop,gateway.envoyproxy.io/owning-gateway-name=shop' -o jsonpath='{.items[0].metadata.name}'
-kubectl port-forward -n envoy-gateway-system "service/$($env:ENVOY_SERVICE)" 8080:80
-```
+Verified locally on 2026-12-28 with
+`make deploy PYTHON=.venv/Scripts/python.exe`: all three kind nodes were Ready,
+all four app Deployments and three stateful dependency StatefulSets rolled out,
+the HTTPRoute reported `Accepted=True` and `ResolvedRefs=True`, and the smoke
+test passed with the order paid and widget stock at 99. GitHub-hosted CI and
+rollback workflow runs are separate checks and have not been verified here.
 
-Confirm the HTTPRoute's `Accepted` and `ResolvedRefs` conditions are `True` in
-the YAML output.
-
-In another PowerShell window, port-forward inventory for the existing smoke
-script:
-
-```powershell
-$env:KUBECONFIG = terraform -chdir=infra/terraform output -raw kubeconfig_path
-kubectl port-forward -n shop service/shop-inventory 8004:8000
-```
-
-Then run the existing smoke check in the original window:
-
-```powershell
-.\.venv\Scripts\python.exe scripts\smoke.py
-```
-
-When finished, stop the port-forwards with Ctrl+C and remove the local cluster:
-
-```powershell
-make cluster-down
-```
+The local cluster remains running after a successful deploy; running the
+command again reuses the Terraform/Helm deployment. `make cluster-down` removes
+the local cluster and its workloads and data, so run it only when you intend to
+destroy that local environment.
 
 ### Ingress controller decision
 
@@ -109,12 +88,12 @@ replacement is Gateway API with Envoy Gateway v1.10.1; Envoy Gateway supports
 the kind Kubernetes v1.37 node version used here. The other options considered
 were:
 
-| Option | Benefits | Trade-offs |
-|---|---|---|
-| **Gateway API with Envoy Gateway (selected)** | Current Kubernetes routing API; supports richer route types and is a forward-looking choice. | Adds Gateway API CRDs and a controller; kind has no LoadBalancer, so access uses port-forwarding. |
-| Traefik | Straightforward Helm-based setup for a local cluster and familiar Ingress resources. | Traefik-specific annotations/configuration may be needed; not a drop-in for all ingress-nginx behavior. |
-| HAProxy Kubernetes Ingress Controller | Mature proxy with strong traffic-control capabilities. | More configuration than this local app currently needs and requires validating its Ingress compatibility. |
-| No controller; use port-forward | Lowest setup cost and sufficient for the current smoke test. | No host-based routing through ports 80/443; not representative of an ingress deployment. |
+| Option                                        | Benefits                                                                                     | Trade-offs                                                                                                |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| **Gateway API with Envoy Gateway (selected)** | Current Kubernetes routing API; supports richer route types and is a forward-looking choice. | Adds Gateway API CRDs and a controller; kind has no LoadBalancer, so access uses port-forwarding.         |
+| Traefik                                       | Straightforward Helm-based setup for a local cluster and familiar Ingress resources.         | Traefik-specific annotations/configuration may be needed; not a drop-in for all ingress-nginx behavior.   |
+| HAProxy Kubernetes Ingress Controller         | Mature proxy with strong traffic-control capabilities.                                       | More configuration than this local app currently needs and requires validating its Ingress compatibility. |
+| No controller; use port-forward               | Lowest setup cost and sufficient for the current smoke test.                                 | No host-based routing through ports 80/443; not representative of an ingress deployment.                  |
 
 The host ports 80/443 are mapped into kind, but this local setup does not bind
 the generated Envoy Service directly to those ports. See
@@ -133,6 +112,17 @@ Docker builds on pull requests and pushes to `main`. The deploy workflow builds
 the four service images on pushes to `main`, tags them with the full Git SHA,
 and deploys those tags to an ephemeral kind cluster before running the existing
 smoke test through Envoy Gateway.
+
+`.github/workflows/rollback.yml` is a manually dispatched, ephemeral rollback
+demonstration. It accepts a service, a full commit SHA on `main`, and an option
+to demonstrate `helm rollback`. Before cluster creation it verifies the target
+and current-main GHCR images and blocks a target that lacks any baseline Alembic
+migration; it never runs database downgrades. The workflow installs current-main
+images, smoke tests, updates only the selected service with `--reuse-values`,
+checks the deployed image tags, and smoke tests again. See
+[ADR 0007](docs/adr/0007-ephemeral-image-rollback.md) for its limits. The
+workflow definition and local validation tests are present; a GitHub-hosted
+rollback run has not yet been observed.
 
 The deployment uses `GITHUB_TOKEN` with job-scoped `packages: write` for image
 publishing and `packages: read` for deployment. If a GHCR package is private,

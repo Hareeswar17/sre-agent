@@ -23,15 +23,13 @@ repeating existing setup guidance and should not include secrets.
 - [docs/architecture.md](./docs/architecture.md) describes service APIs and events.
 - [docs/adr/0002-day-two-state-and-events.md](./docs/adr/0002-day-two-state-and-events.md)
   records the Day 2 persistence and event decisions.
-- [Makefile](./Makefile) currently has `test`, `lint`, and `format` targets.
-- There is currently no Docker Compose file or single command to start a complete
-  local stack. Starting the API processes alone does not provide PostgreSQL,
-  RabbitMQ, or Redis.
-
-The four service test suites currently contain 37 tests total. Their latest
-separate runs passed in the project virtual environment with Python 3.12.7.
-The test run prints a Starlette deprecation warning from its test client; it is
-a warning, not a test failure.
+- [Makefile](./Makefile) includes service/script tests, lint/format, Compose,
+  Helm, local kind, smoke, and one-command `deploy` targets.
+- `docker-compose.yml` provides the four services plus PostgreSQL, Redis, and
+  RabbitMQ for local end-to-end checks.
+- The latest recorded service suites contain 66 passes with no skips; the
+  operational-script suite contains 14 passing tests. Detailed command results
+  are recorded in the latest dated update below.
 
 ## What the four services do
 
@@ -226,9 +224,9 @@ These variables are per-terminal. Starting all four Uvicorn processes still
 does not provide their external dependencies. A complete order/payment flow
 needs RabbitMQ and PostgreSQL configured; the event consumers are not started
 when Orders or Payments use SQLite. Redis is used by Payments for idempotency
-and by Inventory for caching. Since the repository does not yet include a local
-Compose stack or `make dev` target, the full end-to-end development startup
-still needs to be configured separately.
+and by Inventory for caching. For a complete local flow, use the existing
+Compose targets (`make up`, then `make smoke`) or the kind deployment
+(`make deploy PYTHON=.venv/Scripts/python.exe`).
 
 ## Troubleshooting history
 
@@ -277,16 +275,10 @@ tests. The current service test suites still completed successfully.
 
 ## What has been verified
 
-- Latest separate service test results: Gateway 3 passed, Orders 12 passed,
-  Payments 12 passed, and Inventory 10 passed (37 total).
-- `python -m ruff check services`, mypy for all four service apps, and
-  `git diff --check` passed.
-- In the selected `.venv`, `from alembic import command` and
-  `from alembic.config import Config` resolve successfully. Orders tests passed
-  in that environment (12 passed).
-- `.venv` dependency validation returned `No broken requirements found`.
-- A separate Conda `pip check` reported a `pyasn1` version conflict unrelated to
-  this project. Project tests should be run with `.venv`, not Conda base.
+The latest exact command results are in the 2026-12-28 Day 7 update below.
+Local service, script, lint, type, chart, Terraform, and kind deployment checks
+were run. The GitHub-hosted CI/deploy workflows and manual rollback workflow
+still need to be exercised in GitHub Actions.
 
 ## Work update — 2026-12-14
 
@@ -385,7 +377,7 @@ tests. The current service test suites still completed successfully.
   2 skipped, and Inventory 15 passed with 2 skipped (60 passed, 6 skipped).
 - `python -m ruff check services` passed.
 - `python -m mypy --explicit-package-bases services/gateway/app
-  services/orders/app services/payments/app services/inventory/app` passed for
+services/orders/app services/payments/app services/inventory/app` passed for
   all eight application source files.
 - `git diff --check` passed.
 - Docker Engine and Compose were initially unavailable during the review, then
@@ -419,3 +411,199 @@ tests. The current service test suites still completed successfully.
   still requires the planned Kubernetes deployment, CI, and rollback workflow
   checks before moving to Phase 2.
 - Each future schema change must include a new Alembic migration.
+
+## 2026-12-27 - Day 4 Helm chart
+
+### Changes
+
+- Added `deploy/helm/shop` to deploy Gateway, Orders, Payments, and Inventory
+  with configurable per-service image repositories/tags, plus PostgreSQL,
+  Redis, and RabbitMQ StatefulSets with persistent volume claims.
+- Matched the Compose service ports, environment variables, PostgreSQL
+  databases, and PostgreSQL initialization SQL. Added app probes, resource
+  requests/limits, labels, and Prometheus scrape annotations.
+- Added development-only Compose credentials in `values-dev.yaml`; default
+  chart credential values are blank. No application code was changed.
+- Added `helm-lint` and `helm-template` Make targets and chart usage guidance.
+- Added ADR 0004 documenting the single-replica default: app startup migrations
+  can contend and concurrent outbox publishers can publish duplicate events.
+  No HPA or PodDisruptionBudget was added.
+
+### Validation
+
+- Helm v4.3.3 was installed through WinGet. The Helm executable was not
+  initially discoverable via the process PATH; adding its install folder to
+  PATH for the command session allowed chart validation.
+- `make helm-lint` passed: 1 chart linted, 0 failed. Helm emitted only the
+  informational recommendation to add a chart icon.
+- `make helm-template` passed with `values-dev.yaml` and rendered the 20
+  expected Kubernetes resources.
+- Chart metadata and values YAML parsed successfully; `git diff --check`
+  passed.
+- No cluster deployment or Kubernetes runtime checks were run.
+
+### Next steps
+
+- Ensure Helm's WinGet install directory is saved in the Windows user `Path`
+  and restart terminals so the `helm` command is available without a temporary
+  PATH adjustment.
+- Proceed to Day 5 Terraform/kind setup; deploy the chart to an isolated local
+  cluster and verify workload readiness when that setup is available.
+
+## 2026-12-28 - Day 5 Terraform and Day 6 CI/CD preparation
+
+### Changes
+
+- Added `infra/terraform/main.tf` for a local three-node kind cluster:
+  one control-plane node, two workers, host port mappings for 80/443, and
+  `shop`, `monitoring`, `agent`, and `envoy-gateway-system` namespaces.
+- Terraform installs pinned `kind`, `helm`, and `kubernetes` providers plus
+  Envoy Gateway v1.10.1 and Gateway API CRDs. Provider selections are recorded
+  in `infra/terraform/.terraform.lock.hcl`.
+- Added staged Make targets for local Kubernetes work: `cluster-up`,
+  `cluster-down`, `images-build`, `images-load`, and `shop-install`.
+  `cluster-up` applies the kind cluster before the remaining Terraform
+  resources so the Kubernetes provider can use the generated kubeconfig.
+- Added ADR 0005 to document the Terraform bootstrap, local state, Gateway
+  API, Envoy Gateway, kind port mapping, and separate Helm chart installation
+  decisions.
+- Added `.github/workflows/ci.yml` for pull requests and pushes to `main`.
+  It runs Ruff, mypy, separate per-service unit and integration test matrices,
+  Helm lint/template, Terraform format/validate, and Docker builds.
+- Added `.github/workflows/deploy.yml` to build four SHA-tagged service images
+  in GHCR, deploy them to an ephemeral kind cluster with Envoy Gateway and the
+  shop Helm chart, run the smoke script, and upload Kubernetes diagnostics on
+  failure.
+- Added ADR 0006 for SHA-tagged GHCR deployment and job-scoped package
+  permissions. Private GHCR packages require repository package access for
+  GitHub Actions.
+- Added `pyrightconfig.json` and tightened service typing/SQLAlchemy mappings
+  to improve editor and cross-platform diagnostics.
+
+### Validation
+
+- Helm v4.3.3 chart lint and template validation completed successfully before
+  the Terraform and CI/CD work.
+- The repository's pending Makefile and development-notes changes passed
+  `git diff --check`.
+- Terraform providers are pinned and lock-file checksums are committed.
+- GitHub Actions action references are pinned to full commit SHAs.
+- The deploy workflow includes HTTPRoute `Accepted`/`ResolvedRefs` polling and
+  verifies that the generated Envoy data-plane Service exists before smoke
+  testing.
+
+### Known gaps
+
+- Live local kind deployment has not been recorded as passing for this session.
+  Docker, Terraform, kind, Helm, kubectl, and cluster capabilities must be
+  available together before `make cluster-up` is meaningful.
+- GitHub-hosted CI and deployment workflow runs have not been observed locally;
+  their success remains pending until a pull request or push to `main` is run
+  and checked in GitHub Actions.
+- Kind is local and has no LoadBalancer implementation, so Envoy access uses
+  port-forwarding rather than direct host-port binding.
+- The chart's development credentials and private-GHCR package access are
+  environment/runner concerns, not application secrets and not suitable for
+  a production deployment.
+
+### Next steps
+
+- Run `make cluster-up`, build/load local images, install the chart, run the
+  smoke test, inspect route and pod readiness, then run `make cluster-down`.
+- Open or update a pull request and inspect every CI matrix job before merging.
+- Push to `main` only after verifying GHCR package visibility and workflow
+  package permissions, then inspect the ephemeral kind deployment and uploaded
+  diagnostics if it fails.
+- Keep new infrastructure decisions in `docs/adr/` and update this file with
+  exact command results when those gates are exercised.
+
+## 2026-12-28 - Day 7 deploy and rollback
+
+### Changes
+
+- Added `make deploy`, backed by `scripts/deploy_local.py`. It invokes the
+  existing `cluster-up`, `images-build`, `images-load`, and `shop-install`
+  targets sequentially, then waits for all app Deployments and dependency
+  StatefulSets, checks GatewayClass and HTTPRoute readiness, waits for the
+  Envoy data-plane Service, forwards Envoy and Inventory, and runs the existing
+  smoke script. Python owns polling and process cleanup for Windows/GNU Make
+  compatibility.
+- Local failures now report pod status, events, Gateway API resources, and
+  available logs; the diagnostic printer redacts credentials and token-like
+  fields. Port-forward processes are stopped in `finally` paths.
+- Added `.github/workflows/rollback.yml` and `scripts/rollback.py`. Preflight
+  checks the full SHA, service, main-branch ancestry, target and baseline GHCR
+  images, and Alembic migration-file compatibility before cluster creation.
+  The workflow installs current-main images, smoke tests, changes only the
+  requested service with `--reuse-values`, verifies all app pod image tags,
+  and smoke tests again. Optional previous-revision `helm rollback` is followed
+  by another smoke test; no database downgrades are run.
+- Added rollback validation tests, added `scripts/tests` to `make test`, and
+  included scripts in `make lint` and `make format`.
+- Added a dedicated `.github/workflows/ci.yml` scripts job running Ruff, mypy,
+  and `scripts/tests` separately from the service test matrices.
+- Increased RabbitMQ startup, liveness, and readiness probe timeouts to 5
+  seconds. The first local deployment attempt showed the default 1-second exec
+  probe timing out during cold startup and restarting RabbitMQ.
+- Added ADR 0007 for the ephemeral image rollback demonstration and its
+  migration-compatibility limits; updated the README with the local command and
+  its observed result.
+
+### Validation
+
+- `.venv/Scripts/python.exe -m pytest services/gateway/tests -q`: 12 passed.
+- `.venv/Scripts/python.exe -m pytest services/orders/tests -q`: 17 passed.
+- `.venv/Scripts/python.exe -m pytest services/payments/tests -q`: 20 passed.
+- `.venv/Scripts/python.exe -m pytest services/inventory/tests -q`: 17 passed.
+- The new scripts CI checks were run locally with the same arguments:
+  `.venv/Scripts/python.exe -m ruff check scripts` passed;
+  `.venv/Scripts/python.exe -m mypy --explicit-package-bases scripts` passed
+  with no issues in 7 source files; and
+  `.venv/Scripts/python.exe -m pytest scripts/tests -q` passed (14 tests).
+  Docker-backed service integration tests ran in this session; their output
+  included non-failing Starlette/Alembic deprecation warnings.
+- `.venv/Scripts/python.exe -m ruff check services scripts`: passed.
+- `.venv/Scripts/mypy.exe --explicit-package-bases services/gateway/app
+services/orders/app services/payments/app services/inventory/app scripts`:
+  passed with no issues in 15 source files.
+- `helm lint deploy/helm/shop -f deploy/helm/shop/values-dev.yaml`: passed;
+  Helm emitted only the informational chart-icon recommendation.
+- `helm template shop deploy/helm/shop --namespace shop
+-f deploy/helm/shop/values-dev.yaml`: passed.
+- `terraform -chdir=infra/terraform init -backend=false -lockfile=readonly`
+  followed by `terraform -chdir=infra/terraform validate`: passed.
+- GNU Make 3.81 `make -n deploy PYTHON=.venv/Scripts/python.exe`: passed.
+- `.venv/Scripts/python.exe -m scripts.rollback check-helm`: passed with local
+  Helm v4.3.3; upgrade `--reuse-values`/`--wait`/`--timeout` and rollback
+  `--wait`/`--timeout` are available.
+- `make deploy PYTHON=.venv/Scripts/python.exe`: passed on the rerun. The three
+  kind nodes were Ready; all four Deployments and all three StatefulSets were
+  ready; HTTPRoute `Accepted` and `ResolvedRefs` were `True`; the smoke check
+  reported a paid order and widget stock 99.
+- Repeated `make deploy PYTHON=.venv/Scripts/python.exe` on the existing cluster:
+  passed again, and the final run upgraded release `shop` to revision 4, waited
+  for all four app Deployments and three dependency StatefulSets, verified
+  HTTPRoute conditions, and passed the smoke check, verifying repeat-run
+  safety on an existing cluster.
+- `make cluster-down`: Terraform output exceeded the terminal capture limit;
+  post-checks showed no resources from `terraform -chdir=infra/terraform state
+list`, and `kind get clusters` reported `No kind clusters found`.
+- Fresh-cluster `make deploy PYTHON=.venv/Scripts/python.exe` with a 600-second
+  timeout passed: Helm installed `shop` at revision 1; all four Deployments and
+  three StatefulSets rolled out; HTTPRoute `Accepted`/`ResolvedRefs` were true;
+  smoke reported a paid order and widget stock 99.
+- Verified `docs/architecture.md` and ADRs 0001-0003 exist with a Python
+  `Path.is_file` check.
+
+### Gate 1 status and remaining verification
+
+- Local deployment now passes from a freshly created cluster after teardown;
+  the new cluster remains running with fresh local stateful data.
+- No GitHub-hosted CI/deploy run or manual rollback workflow run was performed.
+  Gate 1 is therefore not fully verified yet.
+- The first `make deploy` attempt was cut off by the terminal's 240-second
+  limit while Helm was waiting. After inspecting the running chart, the
+  RabbitMQ probe timeout was corrected and the deployment was rerun with a
+  600-second command limit; that rerun passed.
+- A GitHub Actions run with GHCR package access is still required to verify
+  workflow execution and the rollback demo end to end.
