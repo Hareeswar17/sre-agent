@@ -137,16 +137,19 @@ spec:
             exec:
               command: ["rabbitmq-diagnostics", "-q", "ping"]
             periodSeconds: 5
+            timeoutSeconds: 5
             failureThreshold: 60
           livenessProbe:
             exec:
               command: ["rabbitmq-diagnostics", "-q", "ping"]
             periodSeconds: 10
+            timeoutSeconds: 5
             failureThreshold: 3
           readinessProbe:
             exec:
               command: ["rabbitmq-diagnostics", "-q", "ping"]
             periodSeconds: 5
+            timeoutSeconds: 5
             failureThreshold: 3
           {{- end }}
           resources:
