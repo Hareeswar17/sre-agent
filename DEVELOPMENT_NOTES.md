@@ -585,9 +585,10 @@ services/orders/app services/payments/app services/inventory/app scripts`:
   for all four app Deployments and three dependency StatefulSets, verified
   HTTPRoute conditions, and passed the smoke check, verifying repeat-run
   safety on an existing cluster.
-- `make cluster-down`: Terraform output exceeded the terminal capture limit;
-  post-checks showed no resources from `terraform -chdir=infra/terraform state
-list`, and `kind get clusters` reported `No kind clusters found`.
+- `make cluster-down`: Terraform output exceeded the terminal capture limit.
+  Post-checks showed no resources from
+  `terraform -chdir=infra/terraform state list`; `kind get clusters` reported
+  `No kind clusters found`.
 - Fresh-cluster `make deploy PYTHON=.venv/Scripts/python.exe` with a 600-second
   timeout passed: Helm installed `shop` at revision 1; all four Deployments and
   three StatefulSets rolled out; HTTPRoute `Accepted`/`ResolvedRefs` were true;
@@ -599,11 +600,44 @@ list`, and `kind get clusters` reported `No kind clusters found`.
 
 - Local deployment now passes from a freshly created cluster after teardown;
   the new cluster remains running with fresh local stateful data.
-- No GitHub-hosted CI/deploy run or manual rollback workflow run was performed.
-  Gate 1 is therefore not fully verified yet.
+- GitHub-hosted CI is now green on PR #2 for commit `5391b97`. A CI run on
+  `main`, the deploy workflow, and the manual rollback workflow remain
+  unverified, so Gate 1 is not fully verified yet.
 - The first `make deploy` attempt was cut off by the terminal's 240-second
   limit while Helm was waiting. After inspecting the running chart, the
   RabbitMQ probe timeout was corrected and the deployment was rerun with a
   600-second command limit; that rerun passed.
-- A GitHub Actions run with GHCR package access is still required to verify
-  workflow execution and the rollback demo end to end.
+- GitHub Actions runs with GHCR package access are still required to verify
+  `deploy.yml` and the rollback demonstration end to end.
+
+## 2026-12-28 - Scripts CI follow-up
+
+### Changes and resolution
+
+- GitHub Actions CI run `52246512928` on commit `89a7a63` failed in the scripts
+  job because mypy could not find `httpx`, imported by `scripts/smoke.py`.
+- Added `httpx>=0.27,<1` to the scripts job installation in commit `5391b97`
+  (`Fix scripts CI HTTPX dependency`).
+
+### Validation
+
+- Ran the scripts-job dependency install locally:
+  ```text
+  .venv/Scripts/python.exe -m pip install "pytest>=8.3,<9" "httpx>=0.27,<1" "ruff==0.17.7" "mypy==2.5.0"
+  ```
+  It passed; dependencies were already satisfied, including `httpx 0.29.0`.
+- `.venv/Scripts/python.exe -m ruff check scripts`: passed.
+- `.venv/Scripts/python.exe -m mypy --explicit-package-bases scripts`: passed
+  with no issues in 7 source files.
+- `.venv/Scripts/python.exe -m pytest scripts/tests -q`: 14 passed.
+- GitHub Actions CI run `52247848753` for PR #2 on `phase1-ci`, commit
+  `5391b97`, completed successfully. All CI jobs passed, including the scripts
+  Ruff, mypy, and pytest job. [Run details](https://github.com/Hareeswar17/sre-agent/actions/runs/52247848753).
+
+### Remaining verification
+
+- A CI run on `main`, the hosted deployment workflow, and the manual rollback
+  workflow have not been observed. Gate 1 remains incomplete until deploy and
+  rollback are exercised in GitHub Actions with GHCR access.
+
+- CI and the first Deploy run passed on main.
