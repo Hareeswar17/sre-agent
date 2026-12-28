@@ -555,13 +555,13 @@ services/orders/app services/payments/app services/inventory/app` passed for
 - `.venv/Scripts/python.exe -m pytest services/orders/tests -q`: 17 passed.
 - `.venv/Scripts/python.exe -m pytest services/payments/tests -q`: 20 passed.
 - `.venv/Scripts/python.exe -m pytest services/inventory/tests -q`: 17 passed.
-- The new scripts CI checks were run locally with the same arguments:
-  `.venv/Scripts/python.exe -m ruff check scripts` passed;
-  `.venv/Scripts/python.exe -m mypy --explicit-package-bases scripts` passed
-  with no issues in 7 source files; and
-  `.venv/Scripts/python.exe -m pytest scripts/tests -q` passed (14 tests).
-  Docker-backed service integration tests ran in this session; their output
-  included non-failing Starlette/Alembic deprecation warnings.
+- A hosted scripts CI run found `httpx` missing while mypy checked the
+  `scripts/smoke.py` import; added `httpx>=0.27,<1` to the job's install step.
+  The matching local dependency install completed with `httpx 0.29.0` already
+  satisfied. The job's same Ruff check passed, mypy reported no issues in 7
+  source files, and pytest passed all 14 script tests. Docker-backed service
+  integration tests also ran; their output included non-failing
+  Starlette/Alembic deprecation warnings.
 - `.venv/Scripts/python.exe -m ruff check services scripts`: passed.
 - `.venv/Scripts/mypy.exe --explicit-package-bases services/gateway/app
 services/orders/app services/payments/app services/inventory/app scripts`:
