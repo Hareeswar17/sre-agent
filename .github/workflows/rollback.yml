@@ -1,0 +1,156 @@
+name: Rollback demonstration
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: Service to roll back in the ephemeral kind cluster
+        required: true
+        type: choice
+        options:
+          - gateway
+          - orders
+          - payments
+          - inventory
+      target_sha:
+        description: Full 40-character commit SHA on main
+        required: true
+        type: string
+      demonstrate_helm_rollback:
+        description: Also roll back the Helm release to its previous revision and smoke test
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    name: Validate and demonstrate rollback
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: services/gateway/pyproject.toml
+
+      - name: Install smoke-test dependencies
+        run: python -m pip install -e services/gateway
+
+      - name: Set up Helm
+        uses: Azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.18.4
+
+      - name: Check installed Helm flags
+        run: python -m scripts.rollback check-helm
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/docker-config
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Validate target, images, and migration compatibility before cluster creation
+        id: validate
+        env:
+          SERVICE: ${{ inputs.service }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: >-
+          python -m scripts.rollback validate
+          --service "$SERVICE"
+          --target-sha "$TARGET_SHA"
+          --repository "$REPOSITORY"
+
+      - name: Install ephemeral kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: sre-agent
+          version: v0.33.0
+          node_image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          wait: 120s
+
+      - name: Create namespace and private image pull secret
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/docker-config
+        run: |
+          kubectl create namespace shop --dry-run=client -o yaml | kubectl apply -f -
+          test -s "$DOCKER_CONFIG/config.json"
+          kubectl create secret generic ghcr-pull \
+            --namespace shop \
+            --type kubernetes.io/dockerconfigjson \
+            --from-file=.dockerconfigjson="$DOCKER_CONFIG/config.json" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Install Envoy Gateway
+        run: >-
+          helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm
+          --version v1.10.1
+          --namespace envoy-gateway-system
+          --create-namespace
+          --wait --timeout 5m
+
+      - name: Install baseline, demonstrate service rollback, and smoke test
+        env:
+          SERVICE: ${{ inputs.service }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+          BASELINE_SHA: ${{ steps.validate.outputs.baseline_sha }}
+          REPOSITORY: ${{ github.repository }}
+          DEMONSTRATE_HELM_ROLLBACK: ${{ inputs.demonstrate_helm_rollback }}
+        run: >-
+          python -m scripts.rollback execute
+          --service "$SERVICE"
+          --target-sha "$TARGET_SHA"
+          --baseline-sha "$BASELINE_SHA"
+          --repository "$REPOSITORY"
+          --demonstrate-helm-rollback "$DEMONSTRATE_HELM_ROLLBACK"
+
+      - name: Collect cluster diagnostics on failure
+        if: failure()
+        env:
+          DIAGNOSTICS_DIR: ${{ runner.temp }}/rollback-diagnostics
+        run: |
+          mkdir -p "$DIAGNOSTICS_DIR"
+          kubectl get pods --all-namespaces -o wide > "$DIAGNOSTICS_DIR/pods.txt" 2>&1 || true
+          kubectl get events --all-namespaces --sort-by=.metadata.creationTimestamp \
+            > "$DIAGNOSTICS_DIR/events.txt" 2>&1 || true
+          kubectl get gatewayclass -o yaml > "$DIAGNOSTICS_DIR/gatewayclasses.txt" 2>&1 || true
+          kubectl get gateways,httproutes --all-namespaces -o yaml \
+            > "$DIAGNOSTICS_DIR/gateway-api-resources.txt" 2>&1 || true
+          while read -r namespace pod; do
+            [[ -z "$namespace" || -z "$pod" ]] && continue
+            {
+              echo "===== ${namespace}/${pod} current logs ====="
+              kubectl logs -n "$namespace" "$pod" --all-containers=true --prefix=true 2>&1 || true
+              echo "===== ${namespace}/${pod} previous logs ====="
+              kubectl logs -n "$namespace" "$pod" --all-containers=true --previous --prefix=true 2>&1 || true
+            } >> "$DIAGNOSTICS_DIR/pod-logs.txt"
+          done < <(kubectl get pods --all-namespaces \
+            -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+
+      - name: Upload cluster diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-rollback-diagnostics-${{ github.run_id }}
+          path: ${{ runner.temp }}/rollback-diagnostics
+          if-no-files-found: warn
+          retention-days: 7
