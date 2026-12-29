@@ -5,7 +5,8 @@ Updated: 2026-12-29
 ## Now
 
 - Phase 2, Day 8 — monitoring targets and required metrics are verified; owner
-  reports the load run and visual dashboard review are complete.
+  reports the load run and visual dashboard review are complete. An Orders CI
+  integration-test race has a local test-only fix; hosted rerun is pending.
 - Phase 1 is complete; Gate 1 is verified.
 - Hosted CI, Deploy, and rollback passed per owner confirmation; links below.
 
@@ -62,6 +63,14 @@ Updated: 2026-12-29
   `scripts/tests` passed; Ruff and mypy passed.
 - 2026-12-29 — `make verify-monitoring PYTHON=.venv/Scripts/python.exe` passed:
   all active targets were UP and required shop metrics were present.
+- 2026-12-29 — The user supplied a GitHub Actions failure for the Orders
+  payment-failed integration test: it observed `pending` after the consumer logged
+  the applied event. The test used separate `READ COMMITTED` queries and stopped
+  when the outbox row appeared; it now waits for both the failed status and the
+  matching order's release event.
+- 2026-12-29 — After that test fix, the Orders integration file passed locally
+  (2 passed); the specific test passed in two additional runs. Orders unit tests
+  passed (15); Ruff and mypy passed for Orders.
 - 2026-12-29 — Day 8 changes were committed as `4988e1d` on
   `phase-2-day-8-monitoring` and pushed to `origin`; the worktree was clean after
   the push. This end-session record is a separate documentation-only change.
@@ -84,14 +93,16 @@ Updated: 2026-12-29
   deployment workflow; the passing deploy recorded above remains the pre-Day-8
   baseline.
 - `make test PYTHON=.venv/Scripts/python.exe` did not complete successfully:
-  one Orders integration attempt observed `pending` after an event-application
-  log; its isolated retry passed. A later full run stopped when its RabbitMQ
-  integration dependency did not become ready. The full integration suite is
-  therefore unverified; do not treat the unit test passes as integration proof.
+  a prior Orders integration attempt observed `pending` after an event-application
+  log, and a later full run stopped when RabbitMQ did not become ready. The
+  changed Orders integration file now passes locally, but the full integration
+  suite remains unverified.
 - The owner reports visually checking both dashboards; detailed panel readings
   were not provided in this session.
-- Hosted CI and rollback workflows were not rerun for this change. Their chart
-  installs continue using the default `monitoring.enabled: false` path.
+- Hosted CI has not been rerun after the Orders integration test fix; local
+  validation used Windows/Python 3.12, while the reported failure was Linux/
+  Python 3.11. Rollback workflows were not rerun; their chart installs continue
+  using the default `monitoring.enabled: false` path.
 - `PROJECT_PLAN.md` still has unchecked Gate 1/Phase 1 boxes and its Day 2
   Redis-idempotency claim conflicts with the code and ADR 0003; it was not
   changed in this task.
@@ -107,6 +118,6 @@ Updated: 2026-12-29
 ## Next
 
 Day 8 monitoring checks are complete per owner report, and the Prometheus
-verifier passed. Capture the load status-code summary and any dashboard findings
-if they need to be recorded, then continue with the next planned task. Keep
+verifier passed. Push the local Orders integration-test fix and rerun the Linux
+CI integration job before declaring that failure resolved. Keep
 `TF_VAR_grafana_admin_password` available for `make cluster-down`.

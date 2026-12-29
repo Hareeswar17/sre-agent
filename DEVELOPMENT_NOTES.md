@@ -643,3 +643,81 @@ above. Current evidence links and the Phase 2, Day 8 next task are maintained
 in [docs/STATUS.md](./docs/STATUS.md). The documentation pass verified
 referenced paths and Make targets and ran `git diff --check`; it did not rerun
 application or infrastructure acceptance commands.
+
+## 2026-12-29 — Phase 2 Day 8 monitoring
+
+### Changes
+
+- Added Terraform-managed kube-prometheus-stack 94.6.0, Grafana dashboard
+  ConfigMaps, opt-in ServiceMonitors, RabbitMQ detailed metrics scraping, and
+  Payments consumer counters.
+- Added the service RED and resources/queues dashboards, bounded load and
+  Prometheus verification scripts, corresponding tests, Make targets, ADR 0008,
+  and deployment documentation.
+- Fixed Windows environment-key casing: the Grafana password guard reads from
+  `os.environ.get()`, and subprocess environments replace case variants of the
+  copied variable with the exact `TF_VAR_grafana_admin_password` name. No
+  password value was written to notes or logged.
+- The implementation was pushed on `phase-2-day-8-monitoring` as `4988e1d`
+  (`Add Day 8 monitoring and metrics`). The end-session STATUS entry was pushed
+  separately as `1934a88` (`Record Day 8 session handoff`).
+
+### Validation
+
+- `terraform fmt -check -recursive infra/terraform` and
+  `terraform -chdir=infra/terraform validate` passed.
+- Helm lint passed with monitoring enabled and disabled; chart rendering passed
+  for both modes. The kube-prometheus-stack 94.6.0 chart rendered with the
+  checked-in values.
+- Separate service unit tests passed: Gateway 11, Orders 15, Payments 24, and
+  Inventory 15. After the Windows environment fix,
+  `.venv/Scripts/python.exe -m pytest scripts/tests -q` passed: 30 tests.
+- Ruff passed for `services scripts`; mypy passed for the four service packages
+  and scripts. `git diff --check` passed.
+- `make verify-monitoring PYTHON=.venv/Scripts/python.exe` passed with the
+  observed output: all active targets UP and required shop metrics present.
+- The owner reported completing the five-minute `make load` run and reviewing
+  both Grafana dashboards. The load status-code counts and individual panel
+  readings were not provided in this session.
+
+### Remaining verification
+
+- The full `make test PYTHON=.venv/Scripts/python.exe` suite did not complete:
+  an Orders integration attempt observed a pending order after an event-applied
+  log, its isolated retry passed, and a later full run stopped because RabbitMQ
+  did not become ready. Full integration coverage remains unverified.
+- Hosted CI and rollback workflows were not rerun for Day 8. The user confirmed
+  the local load and dashboard review; no raw load summary or visual findings
+  were captured here.
+
+## 2026-12-29 — Orders integration CI race
+
+### Failure and fix
+
+- The user supplied a GitHub Actions failure for
+  `test_payment_failed_delivery_creates_release_outbox_row`: the test read
+  `pending` after the handler logged `payment_failed` and the outbox update.
+- The poll read order status and the release outbox in separate PostgreSQL
+  `READ COMMITTED` statements, then stopped when any release payload appeared.
+  The consumer commit could land between those statements, producing a mixed
+  observation of the old order status and the newly committed release event.
+- The test now matches the release payload to its seeded `order_id` and continues
+  polling until both `payment_failed` and that matching event are visible. The
+  Orders application transaction behavior was not changed.
+
+### Validation
+
+- `.venv/Scripts/python.exe -m pytest services/orders/tests/integration -m integration -rs`:
+  2 passed, 6 warnings (20.24 seconds).
+- The specific failed test was run twice more: each run passed (1 passed, 1
+  deselected; 14.36 and 13.63 seconds).
+- `.venv/Scripts/python.exe -m pytest services/orders/tests -m "not integration" -q`:
+  15 passed, 2 deselected, 11 warnings.
+- Ruff passed for `services/orders`; mypy passed for
+  `services/orders/app` (2 source files); `git diff --check` passed.
+
+### Remaining verification
+
+- The supplied GitHub Actions run used Python 3.11 on Linux. These reruns used
+  Windows with Python 3.12.7, so the hosted CI rerun after this test fix remains
+  unverified.
