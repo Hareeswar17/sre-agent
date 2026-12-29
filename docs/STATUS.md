@@ -62,6 +62,9 @@ Updated: 2026-12-29
   `scripts/tests` passed; Ruff and mypy passed.
 - 2026-12-29 — `make verify-monitoring PYTHON=.venv/Scripts/python.exe` passed:
   all active targets were UP and required shop metrics were present.
+- 2026-12-29 — Day 8 changes were committed as `4988e1d` on
+  `phase-2-day-8-monitoring` and pushed to `origin`; the worktree was clean after
+  the push. This end-session record is a separate documentation-only change.
 - 2026-12-29 — Owner confirmed the five-minute load run and visual review of both
   dashboards. Load status-code counts and detailed panel observations were not
   provided in this session.
