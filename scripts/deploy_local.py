@@ -8,6 +8,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+from scripts.check_monitoring_env import (
+    ERROR_MESSAGE,
+    grafana_password_is_set,
+    normalize_subprocess_environment,
+)
 from scripts.k8s_ops import (
     collect_diagnostics,
     run_command,
@@ -23,7 +28,7 @@ STATEFUL_COMPONENTS = ("postgres", "redis", "rabbitmq")
 
 def _fallback_environment() -> dict[str, str]:
     """Return an environment pinned to this repository's kind kubeconfig path."""
-    env = os.environ.copy()
+    env = normalize_subprocess_environment(os.environ.copy())
     env["KUBECONFIG"] = str(ROOT / "infra" / "terraform" / ".terraform" / "kubeconfig")
     return env
 
@@ -32,6 +37,7 @@ def terraform_kubeconfig_path() -> Path:
     """Read the kubeconfig path produced by the existing Terraform outputs."""
     result = run_command(
         ["terraform", "-chdir=infra/terraform", "output", "-raw", "kubeconfig_path"],
+        env=_fallback_environment(),
         capture_output=True,
     )
     path = Path(result.stdout.strip())
@@ -75,6 +81,9 @@ def main() -> int:
     """Execute deployment, report failure diagnostics, and return an exit code."""
     make_command = shutil.which("make") or "make"
     env = _fallback_environment()
+    if not grafana_password_is_set():
+        print(ERROR_MESSAGE, file=sys.stderr)
+        return 1
     try:
         deploy(make_command)
     except (OSError, RuntimeError, subprocess.SubprocessError, TimeoutError) as exc:

@@ -80,15 +80,20 @@ async def _read_order_and_release(
     try:
         async with sessions() as db:
             order = await db.get(Order, order_id)
-            release = await db.scalar(
+            release_events = await db.scalars(
                 select(OutboxEvent).where(
                     OutboxEvent.routing_key == "inventory.release",
                 )
             )
-            return (
-                order.status if order is not None else None,
-                release.payload if release is not None else None,
+            release_payload = next(
+                (
+                    event.payload
+                    for event in release_events
+                    if json.loads(event.payload).get("order_id") == order_id
+                ),
+                None,
             )
+            return order.status if order is not None else None, release_payload
     finally:
         await engine.dispose()
 
@@ -118,7 +123,8 @@ def test_payment_failed_delivery_creates_release_outbox_row() -> None:
                 order_status, release_payload = asyncio.run(
                     _read_order_and_release(endpoints.database_url, order_id)
                 )
-                if release_payload is not None:
+                # Separate READ COMMITTED queries can straddle the consumer commit.
+                if order_status == "payment_failed" and release_payload is not None:
                     break
                 time.sleep(0.1)
 

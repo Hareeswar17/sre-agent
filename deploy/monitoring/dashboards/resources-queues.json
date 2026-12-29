@@ -1,0 +1,112 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "cores"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "id": 1,
+      "targets": [
+        {"expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"shop\",pod=~\"shop-(${service:regex})-.*\",container!=\"\",container!=\"POD\"}[5m]))", "legendFormat": "CPU {{pod}}", "refId": "A"},
+        {"expr": "sum by (pod) (kube_pod_container_resource_limits{namespace=\"shop\",pod=~\"shop-(${service:regex})-.*\",resource=\"cpu\",unit=\"core\"})", "legendFormat": "CPU limit {{pod}}", "refId": "B"}
+      ],
+      "title": "CPU usage and limit per pod (shop)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "id": 2,
+      "targets": [
+        {"expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"shop\",pod=~\"shop-(${service:regex})-.*\",container!=\"\",container!=\"POD\"})", "legendFormat": "Memory {{pod}}", "refId": "A"},
+        {"expr": "sum by (pod) (kube_pod_container_resource_limits{namespace=\"shop\",pod=~\"shop-(${service:regex})-.*\",resource=\"memory\",unit=\"byte\"})", "legendFormat": "Memory limit {{pod}}", "refId": "B"}
+      ],
+      "title": "Memory usage and limit per pod (shop)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "id": 3,
+      "targets": [{"expr": "sum by (pod, container) (kube_pod_container_status_restarts_total{namespace=\"shop\",pod=~\"shop-(${service:regex})-.*\"})", "legendFormat": "{{pod}} / {{container}}", "refId": "A"}],
+      "title": "Container restarts per pod (shop)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "max": 1}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "id": 4,
+      "targets": [{"expr": "max by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace=\"shop\",pod=~\"shop-(${service:regex})-.*\",reason=\"OOMKilled\"})", "legendFormat": "OOMKilled {{pod}} / {{container}}", "refId": "A"}],
+      "title": "Last termination reason: OOMKilled (shop)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 16},
+      "id": 5,
+      "targets": [{"expr": "rabbitmq_detailed_queue_messages_ready", "legendFormat": "{{queue}}", "refId": "A"}],
+      "title": "Ready messages per RabbitMQ queue (including DLQs)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 16},
+      "id": 6,
+      "targets": [{"expr": "rabbitmq_detailed_queue_messages_unacked", "legendFormat": "{{queue}}", "refId": "A"}],
+      "title": "Unacked messages per RabbitMQ queue (including DLQs)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 16},
+      "id": 7,
+      "targets": [{"expr": "rabbitmq_detailed_queue_consumers", "legendFormat": "{{queue}}", "refId": "A"}],
+      "title": "Consumers per RabbitMQ queue (including DLQs)",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "15s",
+  "schemaVersion": 39,
+  "templating": {
+    "list": [
+      {
+        "current": {"selected": true, "text": "Prometheus", "value": "Prometheus"},
+        "includeAll": false,
+        "label": "Datasource",
+        "name": "DS_PROMETHEUS",
+        "options": [],
+        "query": "prometheus",
+        "refresh": 1,
+        "type": "datasource",
+        "pluginId": "prometheus"
+      },
+      {
+        "allValue": ".*",
+        "current": {"selected": true, "text": "All", "value": "$__all"},
+        "includeAll": true,
+        "label": "Service",
+        "multi": true,
+        "name": "service",
+        "options": [],
+        "query": "gateway,orders,payments,inventory,postgres,redis,rabbitmq",
+        "type": "custom"
+      }
+    ]
+  },
+  "time": {"from": "now-1h", "to": "now"},
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "SRE-Agent Resources and Queues",
+  "uid": "sre-agent-resources-queues",
+  "version": 1
+}

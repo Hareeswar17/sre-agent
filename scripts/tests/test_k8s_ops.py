@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
@@ -145,6 +146,57 @@ def test_port_forwards_are_terminated_when_smoke_fails(
 
     assert len(processes) == 2
     assert all(process.returncode == 0 for process in processes)
+
+
+def test_diagnostics_bound_command_time_and_log_volume(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[tuple[list[str], dict[str, object]]] = []
+    initial_results = iter(
+        [SimpleNamespace(returncode=0, stdout="", stderr="") for _ in range(4)]
+        + [
+            SimpleNamespace(
+                returncode=0,
+                stdout=(
+                    '{"items": [{"metadata": '
+                    '{"namespace": "shop", "name": "shop-api"}}]}'
+                ),
+                stderr="",
+            )
+        ]
+    )
+
+    def run_diagnostic(command: list[str], **kwargs: Any) -> Any:
+        calls.append((list(command), kwargs))
+        if len(calls) <= 5:
+            return next(initial_results)
+        raise subprocess.TimeoutExpired(command, timeout=kwargs["timeout"])
+
+    monkeypatch.setattr(k8s_ops, "run_command", run_diagnostic)
+
+    k8s_ops.collect_diagnostics(env={"KUBECONFIG": "test-kubeconfig"})
+
+    assert len(calls) == 7
+    assert all(kwargs["timeout"] == 30.0 for _, kwargs in calls)
+    assert all("--tail=100" in command for command, _ in calls[5:])
+    assert "timed out after 30s" in capsys.readouterr().err
+
+
+def test_diagnostics_skip_commands_after_total_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(k8s_ops, "DIAGNOSTIC_TOTAL_TIMEOUT_SECONDS", -1.0)
+
+    def unexpected_command(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("no diagnostic command should run after the deadline")
+
+    monkeypatch.setattr(k8s_ops, "run_command", unexpected_command)
+
+    k8s_ops.collect_diagnostics(env={"KUBECONFIG": "test-kubeconfig"})
+
+    assert "overall diagnostics deadline was reached" in capsys.readouterr().err
 
 
 def test_diagnostics_redact_passwords_tokens_and_url_credentials() -> None:

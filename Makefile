@@ -1,6 +1,6 @@
 PYTHON ?= python
 
-.PHONY: test lint format up down logs smoke integration helm-lint helm-template cluster-up cluster-down images-build images-load shop-install deploy
+.PHONY: test lint format up down logs smoke integration helm-lint helm-template cluster-up cluster-down images-build images-load shop-install deploy check-grafana-admin-password load verify-monitoring grafana prometheus
 
 HELM ?= helm
 TERRAFORM ?= terraform
@@ -9,6 +9,11 @@ DOCKER ?= docker
 SHOP_HELM_CHART = deploy/helm/shop
 SHOP_HELM_DEV_VALUES = $(SHOP_HELM_CHART)/values-dev.yaml
 KIND_CLUSTER = sre-agent
+LOAD_RPS ?= 1
+LOAD_DURATION ?= 300
+LOAD_CONCURRENCY ?= 5
+GATEWAY_URL ?= http://localhost:8080
+INVENTORY_URL ?= http://localhost:8004
 
 test:
 	$(PYTHON) -m pytest services/gateway/tests
@@ -48,12 +53,15 @@ helm-lint:
 helm-template:
 	$(HELM) template shop $(SHOP_HELM_CHART) -f $(SHOP_HELM_DEV_VALUES)
 
-cluster-up:
+check-grafana-admin-password:
+	$(PYTHON) scripts/check_monitoring_env.py
+
+cluster-up: check-grafana-admin-password
 	$(TERRAFORM) -chdir=infra/terraform init -lockfile=readonly
 	$(TERRAFORM) -chdir=infra/terraform apply -target=kind_cluster.local -auto-approve
 	$(TERRAFORM) -chdir=infra/terraform apply -auto-approve
 
-cluster-down:
+cluster-down: check-grafana-admin-password
 	$(TERRAFORM) -chdir=infra/terraform destroy -auto-approve
 
 images-build:
@@ -66,7 +74,19 @@ images-load:
 	$(KIND) load docker-image --name $(KIND_CLUSTER) sre-agent/gateway:dev sre-agent/orders:dev sre-agent/payments:dev sre-agent/inventory:dev
 
 shop-install:
-	$(HELM) upgrade --install shop $(SHOP_HELM_CHART) --namespace shop --values $(SHOP_HELM_DEV_VALUES) --wait --timeout 5m
+	$(HELM) upgrade --install shop $(SHOP_HELM_CHART) --namespace shop --values $(SHOP_HELM_DEV_VALUES) --values deploy/monitoring/shop-monitoring-values.yaml --wait --timeout 5m
+
+load:
+	$(PYTHON) scripts/load.py --rps $(LOAD_RPS) --duration $(LOAD_DURATION) --concurrency $(LOAD_CONCURRENCY) --gateway-url $(GATEWAY_URL) --inventory-url $(INVENTORY_URL)
+
+verify-monitoring:
+	$(PYTHON) scripts/verify_monitoring.py
+
+grafana:
+	kubectl --kubeconfig=infra/terraform/.terraform/kubeconfig --namespace monitoring port-forward service/kps-grafana 3000:80
+
+prometheus:
+	kubectl --kubeconfig=infra/terraform/.terraform/kubeconfig --namespace monitoring port-forward service/kps-prometheus 9090:9090
 
 deploy:
 	$(PYTHON) -m scripts.deploy_local

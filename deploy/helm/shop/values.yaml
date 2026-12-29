@@ -2,6 +2,9 @@ appVersion: "0.1.0"
 
 imagePullSecrets: []
 
+monitoring:
+  enabled: false
+
 services:
   gateway:
     replicaCount: 1

@@ -4,7 +4,56 @@ from pathlib import Path
 
 import pytest
 
-from scripts import deploy_local
+from scripts import check_monitoring_env, deploy_local
+
+
+def test_main_fails_fast_without_password_or_collecting_diagnostics(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv(check_monitoring_env.PASSWORD_VARIABLE, raising=False)
+    monkeypatch.setattr(deploy_local, "_fallback_environment", dict)
+    monkeypatch.setattr(
+        deploy_local,
+        "deploy",
+        lambda _: pytest.fail("deployment should not start without the password"),
+    )
+    monkeypatch.setattr(
+        deploy_local,
+        "collect_diagnostics",
+        lambda **_: pytest.fail("diagnostics should not run for a preflight failure"),
+    )
+
+    assert deploy_local.main() == 1
+
+    captured = capsys.readouterr()
+    assert "TF_VAR_grafana_admin_password is required" in captured.err
+    assert "sre_agent_dev_only" not in captured.err
+
+
+def test_main_reads_password_from_os_environment_not_copied_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    variable = check_monitoring_env.PASSWORD_VARIABLE
+    password = "private-test-password"
+    monkeypatch.setenv(variable, password)
+    monkeypatch.setattr(
+        deploy_local,
+        "_fallback_environment",
+        lambda: {variable.upper(): password},
+    )
+    deployed: list[str] = []
+
+    def record_deploy(make_command: str) -> None:
+        deployed.append(make_command)
+
+    monkeypatch.setattr(deploy_local, "deploy", record_deploy)
+
+    assert deploy_local.main() == 0
+
+    assert deployed
+    assert password not in capsys.readouterr().out
 
 
 def test_deploy_runs_existing_targets_then_waits_and_smokes(
