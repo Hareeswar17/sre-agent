@@ -1,0 +1,51 @@
+{{- if .Values.monitoring.enabled }}
+{{- $root := . -}}
+{{- range $name, $service := .Values.services }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "shop.fullname" $root }}-{{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "shop.labels" (dict "root" $root "component" $name) | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames:
+      - {{ $root.Release.Namespace }}
+  selector:
+    matchLabels:
+      {{- include "shop.selectorLabels" (dict "root" $root "component" $name) | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+      relabelings:
+        - action: replace
+          sourceLabels:
+            - __meta_kubernetes_service_label_component
+          targetLabel: service
+---
+{{- end }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "shop.fullname" $root }}-rabbitmq
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "shop.labels" (dict "root" $root "component" "rabbitmq") | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames:
+      - {{ $root.Release.Namespace }}
+  selector:
+    matchLabels:
+      {{- include "shop.selectorLabels" (dict "root" $root "component" "rabbitmq") | nindent 6 }}
+  endpoints:
+    - port: metrics
+      path: /metrics/detailed
+      params:
+        family:
+          - queue_coarse_metrics
+          - queue_consumer_count
+      interval: 15s
+{{- end }}

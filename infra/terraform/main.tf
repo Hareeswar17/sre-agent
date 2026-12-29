@@ -17,6 +17,12 @@ terraform {
   }
 }
 
+variable "grafana_admin_password" {
+  description = "Grafana administrator password; stored in local Terraform state."
+  type        = string
+  sensitive   = true
+}
+
 locals {
   kubeconfig_path = abspath("${path.module}/.terraform/kubeconfig")
   namespaces      = toset(["shop", "monitoring", "agent", "envoy-gateway-system"])
@@ -79,6 +85,22 @@ resource "kubernetes_namespace_v1" "platform" {
   }
 }
 
+resource "kubernetes_secret_v1" "grafana_admin" {
+  metadata {
+    name      = "kps-grafana-admin"
+    namespace = "monitoring"
+  }
+
+  data = {
+    "admin-user"     = "admin"
+    "admin-password" = var.grafana_admin_password
+  }
+
+  type = "Opaque"
+
+  depends_on = [kubernetes_namespace_v1.platform]
+}
+
 resource "helm_release" "envoy_gateway" {
   name       = "eg"
   repository = "oci://docker.io/envoyproxy"
@@ -89,4 +111,38 @@ resource "helm_release" "envoy_gateway" {
   wait       = true
 
   depends_on = [kubernetes_namespace_v1.platform]
+}
+
+resource "helm_release" "kps" {
+  name       = "kps"
+  repository = "https://prometheus-community.github.io/helm-charts"
+  chart      = "kube-prometheus-stack"
+  version    = "94.6.0"
+  namespace  = "monitoring"
+  wait       = true
+  timeout    = 900
+  values     = [file("${path.module}/../../deploy/monitoring/kps-values.yaml")]
+
+  depends_on = [kubernetes_namespace_v1.platform, kubernetes_secret_v1.grafana_admin]
+}
+
+resource "kubernetes_config_map_v1" "grafana_dashboard" {
+  for_each = {
+    for filename in fileset("${path.module}/../../deploy/monitoring/dashboards", "*.json") :
+    trimsuffix(filename, ".json") => filename
+  }
+
+  metadata {
+    name      = "kps-dashboard-${each.key}"
+    namespace = "monitoring"
+    labels = {
+      grafana_dashboard = "1"
+    }
+  }
+
+  data = {
+    (each.value) = file("${path.module}/../../deploy/monitoring/dashboards/${each.value}")
+  }
+
+  depends_on = [kubernetes_namespace_v1.platform, helm_release.kps]
 }

@@ -42,15 +42,23 @@ behavior are described in [ADR 0002](adr/0002-day-two-state-and-events.md) and
 ## Local and Kubernetes deployment
 
 `docker-compose.yml` runs the four services with PostgreSQL, Redis, and
-RabbitMQ. The shop Helm chart deploys the four services and the three stateful
+RabbitMQ. The shop Helm chart deploys the four services and three stateful
 dependencies, and includes the Gateway API resources for routing to Gateway.
-Application metric scrape annotations are present in the chart. The single
-replica and rollout behavior is recorded in [ADR 0004](adr/0004-single-replica-helm-chart.md).
+ServiceMonitor templates for the four services and RabbitMQ are gated by
+`monitoring.enabled`,
+which defaults to false; the local `make shop-install` target enables them only
+after Terraform has installed the Prometheus Operator CRDs. RabbitMQ exposes
+its enabled `rabbitmq_prometheus` plugin on port 15692. The single-replica and
+rollout behavior is recorded in [ADR 0004](adr/0004-single-replica-helm-chart.md).
 
-Terraform provisions a three-node local kind cluster, namespaces, and Envoy
-Gateway. Local app images are built and loaded before the shop chart is
-installed with Helm. See [ADR 0005](adr/0005-kind-terraform-workflow.md) for
-cluster lifecycle details.
+Terraform provisions a three-node local kind cluster, namespaces, Envoy
+Gateway, and kube-prometheus-stack 94.6.0 in `monitoring`. It also creates the
+Grafana admin Secret from `TF_VAR_grafana_admin_password` and provisions each
+JSON dashboard as a `grafana_dashboard: "1"` ConfigMap. The password is
+sensitive in Terraform input but remains in local Terraform state. Local app
+images are built and loaded before the shop chart is installed with Helm. See
+[ADR 0005](adr/0005-kind-terraform-workflow.md) for cluster lifecycle details
+and [ADR 0008](adr/0008-monitoring-stack.md) for monitoring decisions.
 
 `scripts/deploy_local.py` orchestrates the local Make targets, waits for
 workload and route readiness, runs the smoke test, and gathers diagnostics on
@@ -63,8 +71,16 @@ and [ADR 0007](adr/0007-ephemeral-image-rollback.md).
 
 ## Observability and scope
 
-The services expose Prometheus-format application metrics, and the Helm chart
-has scrape annotations. A Prometheus/Grafana monitoring deployment,
-ServiceMonitors, and dashboards are not yet implemented. Agent, MCP, approval,
-and chaos components are also not part of the implemented platform code yet;
-consult [Project Status](STATUS.md) for the next scoped task.
+The services expose Prometheus-format HTTP request counters and latency
+histograms. ServiceMonitors relabel the bounded Service `component` label to
+metric label `service`; Payments also exports consumer outcome and processing
+failure counters because its work runs outside HTTP requests:
+`payments_processed_total{status=...}` and
+`payment_event_failures_total{stage=...}`. Prometheus scrapes at 15 seconds and
+retains 24 hours. Control-plane components unavailable as
+kind targets are disabled. Two Terraform-provisioned dashboards cover service
+RED/payment rates and shop pod resources, restarts, OOM termination, and
+RabbitMQ ready/unacked/consumer queue metrics. No custom alert rules or
+Alertmanager routes are configured in this phase. Agent, MCP, approval, and
+chaos components are not part of the implemented platform code; consult
+[Project Status](STATUS.md) for current verification and next steps.

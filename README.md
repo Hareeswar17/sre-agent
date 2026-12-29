@@ -62,14 +62,46 @@ run the complete local deployment with one command:
 make deploy PYTHON=.venv/Scripts/python.exe
 ```
 
-`make deploy` invokes the existing `cluster-up`, `images-build`, `images-load`,
-and `shop-install` targets in order. Its Python orchestration then waits for
-all app Deployments and stateful dependency StatefulSets, waits for the
-`shop-gateway` HTTPRoute to report `Accepted=True` and `ResolvedRefs=True`, waits
-for the Envoy data-plane Service, port-forwards Envoy to `localhost:8080` and
-Inventory to `localhost:8004`, and runs `scripts/smoke.py`. Port-forwards are
-stopped even when readiness or smoke testing fails. On failure, the command
-prints pod status, events, and available pod logs and exits non-zero.
+The monitoring stack creates the Grafana admin Secret from the required
+`TF_VAR_grafana_admin_password` environment variable. It has no default. Set it
+in the same PowerShell session before `make cluster-up` or `make deploy`; the
+password is stored in local Terraform state, so keep that state private and do
+not commit or print it:
+
+```powershell
+$grafanaPassword = Read-Host -Prompt "Grafana admin password" -AsSecureString
+$env:TF_VAR_grafana_admin_password = [System.Net.NetworkCredential]::new("", $grafanaPassword).Password
+```
+
+`make deploy` invokes `cluster-up`, `images-build`, `images-load`, and
+`shop-install` in order. `cluster-up` installs kube-prometheus-stack and the
+Grafana Secret through Terraform. `shop-install` supplies the local-only values
+that enable ServiceMonitors; the chart default remains disabled for CI and
+rollback, which do not install the monitoring CRDs. The Grafana sidecar loads
+the Terraform-managed dashboard ConfigMaps.
+
+The deployment orchestration waits for all app Deployments and stateful
+dependency StatefulSets, waits for the `shop-gateway` HTTPRoute to report
+`Accepted=True` and `ResolvedRefs=True`, waits for the Envoy data-plane Service,
+port-forwards Envoy to `localhost:8080` and Inventory to `localhost:8004`, and
+runs `scripts/smoke.py`. Port-forwards are stopped even when readiness or smoke
+testing fails. On failure, the command prints pod status, events, and available
+pod logs and exits non-zero.
+
+Run `make grafana` and `make prometheus` in separate terminals to port-forward
+Grafana to `localhost:3000` and Prometheus to `localhost:9090`. Grafana's
+username is `admin`; use the password set above. For load generation, keep the
+Gateway and Inventory port-forwards described in the [shop chart instructions](deploy/helm/shop/README.md)
+running, then run `make load`. It defaults to 1 order/second for 300 seconds;
+`LOAD_RPS`, `LOAD_DURATION`, and `LOAD_CONCURRENCY` can override those settings.
+With the Prometheus port-forward running, `make verify-monitoring` waits up to
+two minutes for every active target, all four service-labeled HTTP metrics, and
+the RabbitMQ detailed queue metrics.
+
+Keep `TF_VAR_grafana_admin_password` set in the current session for
+`make cluster-down` too. Terraform needs the required variable even when
+planning destruction. `make cluster-down` destroys the local cluster and its
+workloads and data.
 
 Verified locally on 2026-12-28 with
 `make deploy PYTHON=.venv/Scripts/python.exe`: all three kind nodes were Ready,
@@ -78,10 +110,10 @@ the HTTPRoute reported `Accepted=True` and `ResolvedRefs=True`, and the smoke
 test passed with the order paid and widget stock at 99. Current Gate 1 status
 and GitHub Actions run links are maintained in [Project Status](docs/STATUS.md).
 
-The local cluster remains running after a successful deploy; running the
-command again reuses the Terraform/Helm deployment. `make cluster-down` removes
-the local cluster and its workloads and data, so run it only when you intend to
-destroy that local environment.
+The local cluster remains running after a successful deploy; rerunning the
+command reuses the Terraform/Helm deployment. `make cluster-down` destroys the
+cluster and its workloads and data, so use it only when you intend to remove the
+local environment.
 
 ### Ingress controller decision
 

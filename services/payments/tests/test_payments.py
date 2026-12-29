@@ -33,6 +33,7 @@ from app.main import (
     charge_order_payment,
     create_app,
     process_delivery_with_retries,
+    process_payment_message,
     publish_pending_outbox,
     publish_persistent_event,
     run_consumer_with_backoff,
@@ -175,9 +176,7 @@ def test_payments_readiness_requires_all_dependencies(
             AsyncMock(side_effect=OSError("broker unavailable")),
         )
 
-    with TestClient(
-        create_app(Settings(database_url="sqlite+aiosqlite:///:memory:"))
-    ) as client:
+    with TestClient(create_app(Settings(database_url="sqlite+aiosqlite:///:memory:"))) as client:
         response = client.get("/readyz")
     assert response.status_code == 503
 
@@ -220,6 +219,18 @@ async def create_test_database() -> tuple[AsyncEngine, async_sessionmaker[AsyncS
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
+def counter_value(metric_name: str, **labels: str) -> float:
+    """Read a named counter sample from the default Prometheus registry."""
+    from prometheus_client import REGISTRY
+
+    return sum(
+        sample.value
+        for family in REGISTRY.collect()
+        for sample in family.samples
+        if sample.name == metric_name and sample.labels == labels
+    )
+
+
 @pytest.mark.asyncio
 async def test_payment_and_event_commit_once_for_duplicate_order_delivery(
     capsys: pytest.CaptureFixture[str],
@@ -229,22 +240,28 @@ async def test_payment_and_event_commit_once_for_duplicate_order_delivery(
     redis.set.return_value = True
     try:
         async with sessions() as db:
-            assert await charge_order_payment(
-                {"order_id": "order-unique", "request_id": "payment-event-request"},
-                db,
-                redis,
-                Settings(database_url="sqlite+aiosqlite:///:memory:"),
-            ) == "completed"
+            assert (
+                await charge_order_payment(
+                    {"order_id": "order-unique", "request_id": "payment-event-request"},
+                    db,
+                    redis,
+                    Settings(database_url="sqlite+aiosqlite:///:memory:"),
+                )
+                == "completed"
+            )
         records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
         payment_log = next(record for record in records if record["event"] == "payment.processed")
         assert payment_log["request_id"] == "payment-event-request"
         async with sessions() as db:
-            assert await charge_order_payment(
-                {"order_id": "order-unique"},
-                db,
-                redis,
-                Settings(database_url="sqlite+aiosqlite:///:memory:"),
-            ) == "duplicate"
+            assert (
+                await charge_order_payment(
+                    {"order_id": "order-unique"},
+                    db,
+                    redis,
+                    Settings(database_url="sqlite+aiosqlite:///:memory:"),
+                )
+                == "duplicate"
+            )
             payment_count = await db.scalar(select(func.count()).select_from(Payment))
             outbox_count = await db.scalar(select(func.count()).select_from(OutboxEvent))
             event = await db.scalar(select(OutboxEvent))
@@ -255,6 +272,153 @@ async def test_payment_and_event_commit_once_for_duplicate_order_delivery(
         redis.set.assert_awaited_once_with("payment:order-unique", "completed", ex=3600)
     finally:
         await engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("payment_failure_rate", "expected_status"),
+    [(0.0, "completed"), (1.0, "failed")],
+)
+@pytest.mark.asyncio
+async def test_payment_consumer_counts_completed_and_failed_outcomes(
+    payment_failure_rate: float,
+    expected_status: str,
+) -> None:
+    engine, sessions = await create_test_database()
+    redis = AsyncMock()
+    metric_before = counter_value("payments_processed_total", status=expected_status)
+    config = Settings(
+        database_url="sqlite+aiosqlite:///:memory:",
+        payment_failure_rate=payment_failure_rate,
+    )
+    try:
+        status = await process_payment_message(
+            json.dumps({"order_id": f"metric-{expected_status}"}).encode(),
+            sessions,
+            redis,
+            config,
+        )
+        assert status == expected_status
+        assert (
+            counter_value("payments_processed_total", status=expected_status) == metric_before + 1
+        )
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_payment_consumer_counts_duplicate_delivery() -> None:
+    engine, sessions = await create_test_database()
+    redis = AsyncMock()
+    body = json.dumps({"order_id": "metric-duplicate"}).encode()
+    completed_before = counter_value("payments_processed_total", status="completed")
+    duplicate_before = counter_value("payments_processed_total", status="duplicate")
+    config = Settings(database_url="sqlite+aiosqlite:///:memory:")
+    try:
+        assert await process_payment_message(body, sessions, redis, config) == "completed"
+        assert await process_payment_message(body, sessions, redis, config) == "duplicate"
+        assert counter_value("payments_processed_total", status="completed") == completed_before + 1
+        assert counter_value("payments_processed_total", status="duplicate") == duplicate_before + 1
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_payment_consumer_counts_processing_and_dead_letter_failures() -> None:
+    message = AsyncMock()
+    message.body = b"invalid"
+    message.routing_key = "order.created"
+    handler = AsyncMock(side_effect=ValueError("bad event"))
+    dead_letter_exchange = AsyncMock()
+    dead_letter_exchange.publish.side_effect = RuntimeError("broker unavailable")
+    processing_before = counter_value("payment_event_failures_total", stage="processing")
+    dead_letter_before = counter_value("payment_event_failures_total", stage="dead_letter")
+
+    await process_delivery_with_retries(
+        message,
+        handler,
+        dead_letter_exchange,
+        "dead-letter.order-events",
+        max_attempts=2,
+        retry_delay_seconds=0,
+    )
+
+    assert handler.await_count == 2
+    message.nack.assert_awaited_once_with(requeue=True)
+    assert (
+        counter_value("payment_event_failures_total", stage="processing") == processing_before + 2
+    )
+    assert (
+        counter_value("payment_event_failures_total", stage="dead_letter") == dead_letter_before + 1
+    )
+
+
+@pytest.mark.asyncio
+async def test_redelivery_after_ack_failure_preserves_payment_idempotency() -> None:
+    engine, sessions = await create_test_database()
+    redis = AsyncMock()
+    config = Settings(database_url="sqlite+aiosqlite:///:memory:")
+    body = json.dumps({"order_id": "metric-ack-redelivery"}).encode()
+    message = AsyncMock()
+    message.body = body
+    message.routing_key = "order.created"
+    message.ack.side_effect = [RuntimeError("ack outcome unknown"), None]
+    dead_letter_exchange = AsyncMock()
+    completed_before = counter_value("payments_processed_total", status="completed")
+    duplicate_before = counter_value("payments_processed_total", status="duplicate")
+
+    async def process(delivery_body: bytes) -> None:
+        await process_payment_message(delivery_body, sessions, redis, config)
+
+    try:
+        with pytest.raises(RuntimeError, match="ack outcome unknown"):
+            await process_delivery_with_retries(
+                message,
+                process,
+                dead_letter_exchange,
+                "dead-letter.order-events",
+                retry_delay_seconds=0,
+            )
+
+        await process_delivery_with_retries(
+            message,
+            process,
+            dead_letter_exchange,
+            "dead-letter.order-events",
+            retry_delay_seconds=0,
+        )
+        async with sessions() as db:
+            payment_count = await db.scalar(select(func.count()).select_from(Payment))
+            outbox_count = await db.scalar(select(func.count()).select_from(OutboxEvent))
+
+        assert payment_count == 1
+        assert outbox_count == 1
+        assert message.ack.await_count == 2
+        assert counter_value("payments_processed_total", status="completed") == completed_before + 1
+        assert counter_value("payments_processed_total", status="duplicate") == duplicate_before + 1
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_payment_consumer_counts_ack_failure() -> None:
+    message = AsyncMock()
+    handler = AsyncMock()
+    message.ack.side_effect = RuntimeError("ack failed")
+    dead_letter_exchange = AsyncMock()
+    processing_before = counter_value("payment_event_failures_total", stage="processing")
+
+    with pytest.raises(RuntimeError, match="ack failed"):
+        await process_delivery_with_retries(
+            message,
+            handler,
+            dead_letter_exchange,
+            "dead-letter.order-events",
+            retry_delay_seconds=0,
+        )
+
+    assert (
+        counter_value("payment_event_failures_total", stage="processing") == processing_before + 1
+    )
 
 
 @pytest.mark.asyncio

@@ -51,6 +51,7 @@ def run_command(
     capture_output: bool = False,
     check: bool = True,
     announce: bool = True,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run a command without a shell and optionally enforce success."""
     if announce:
@@ -62,6 +63,7 @@ def run_command(
         text=True,
         capture_output=capture_output,
         check=False,
+        timeout=timeout,
     )
     if result.returncode != 0 and check:
         if result.stdout:
@@ -340,8 +342,44 @@ def run_smoke_with_port_forwards(
                 open_stream.close()
 
 
+DIAGNOSTIC_TIMEOUT_SECONDS = 30.0
+DIAGNOSTIC_TOTAL_TIMEOUT_SECONDS = 120.0
+DIAGNOSTIC_LOG_TAIL_LINES = 100
+
+
+def _run_diagnostic_command(
+    command: Sequence[str], *, env: Mapping[str, str], deadline: float
+) -> subprocess.CompletedProcess[str] | None:
+    """Run one diagnostic command within both command and collection deadlines."""
+    remaining_seconds = deadline - time.monotonic()
+    if remaining_seconds <= 0:
+        print(
+            "Skipping diagnostic command; the overall diagnostics deadline "
+            "was reached.",
+            file=sys.stderr,
+        )
+        return None
+    command_timeout = min(DIAGNOSTIC_TIMEOUT_SECONDS, remaining_seconds)
+    try:
+        return run_command(
+            command,
+            env=env,
+            capture_output=True,
+            check=False,
+            timeout=command_timeout,
+        )
+    except subprocess.TimeoutExpired:
+        print(
+            f"Diagnostic command timed out after {command_timeout:g}s: "
+            f"{subprocess.list2cmdline(list(command))}",
+            file=sys.stderr,
+        )
+        return None
+
+
 def collect_diagnostics(*, env: Mapping[str, str]) -> None:
-    """Print pod status, events, Gateway API resources, and available pod logs."""
+    """Print pod status, events, Gateway API resources, and bounded pod logs."""
+    deadline = time.monotonic() + DIAGNOSTIC_TOTAL_TIMEOUT_SECONDS
     print("\n===== Kubernetes diagnostics =====", file=sys.stderr, flush=True)
     commands = (
         ["kubectl", "get", "pods", "--all-namespaces", "--output", "wide"],
@@ -364,19 +402,19 @@ def collect_diagnostics(*, env: Mapping[str, str]) -> None:
     )
     for command in commands:
         print(f"\n$ {subprocess.list2cmdline(command)}", file=sys.stderr)
-        result = run_command(command, env=env, capture_output=True, check=False)
-        print(
-            redact_sensitive_text(result.stdout or result.stderr or "(no output)"),
-            file=sys.stderr,
-        )
+        result = _run_diagnostic_command(command, env=env, deadline=deadline)
+        if result is not None:
+            print(
+                redact_sensitive_text(result.stdout or result.stderr or "(no output)"),
+                file=sys.stderr,
+            )
 
-    pods_result = run_command(
+    pods_result = _run_diagnostic_command(
         ["kubectl", "get", "pods", "--all-namespaces", "--output", "json"],
         env=env,
-        capture_output=True,
-        check=False,
+        deadline=deadline,
     )
-    if pods_result.returncode != 0:
+    if pods_result is None or pods_result.returncode != 0:
         return
     try:
         pods = json.loads(pods_result.stdout).get("items", [])
@@ -398,11 +436,15 @@ def collect_diagnostics(*, env: Mapping[str, str]) -> None:
                 name,
                 "--all-containers=true",
                 "--prefix=true",
+                f"--tail={DIAGNOSTIC_LOG_TAIL_LINES}",
                 *extra_args,
             ]
             print(f"\n$ {subprocess.list2cmdline(command)}", file=sys.stderr)
-            result = run_command(command, env=env, capture_output=True, check=False)
-            print(
-                redact_sensitive_text(result.stdout or result.stderr or "(no output)"),
-                file=sys.stderr,
-            )
+            result = _run_diagnostic_command(command, env=env, deadline=deadline)
+            if result is not None:
+                print(
+                    redact_sensitive_text(
+                        result.stdout or result.stderr or "(no output)"
+                    ),
+                    file=sys.stderr,
+                )

@@ -1,0 +1,103 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "id": 1,
+      "targets": [{"expr": "sum by (service, route) (rate(http_requests_total{service=~\"$service\",route!~\"/healthz|/readyz|/metrics\"}[5m]))", "legendFormat": "{{service}} {{route}}", "refId": "A"}],
+      "title": "Request rate by service and route",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "id": 2,
+      "targets": [{"expr": "(sum by (service) (rate(http_requests_total{service=~\"$service\",status=~\"5..\",route!~\"/healthz|/readyz|/metrics\"}[5m])) or on (service) (0 * sum by (service) (rate(http_requests_total{service=~\"$service\",route!~\"/healthz|/readyz|/metrics\"}[5m])))) / sum by (service) (rate(http_requests_total{service=~\"$service\",route!~\"/healthz|/readyz|/metrics\"}[5m]))", "legendFormat": "{{service}}", "refId": "A"}],
+      "title": "5xx ratio by service (zero when no errors)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "gridPos": {"h": 7, "w": 8, "x": 0, "y": 8},
+      "id": 3,
+      "targets": [{"expr": "histogram_quantile(0.5, sum by (le, service, route) (rate(http_request_duration_seconds_bucket{service=~\"$service\",route!~\"/healthz|/readyz|/metrics\"}[5m])))", "legendFormat": "{{service}} {{route}}", "refId": "A"}],
+      "title": "p50 request duration",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "gridPos": {"h": 7, "w": 8, "x": 8, "y": 8},
+      "id": 4,
+      "targets": [{"expr": "histogram_quantile(0.95, sum by (le, service, route) (rate(http_request_duration_seconds_bucket{service=~\"$service\",route!~\"/healthz|/readyz|/metrics\"}[5m])))", "legendFormat": "{{service}} {{route}}", "refId": "A"}],
+      "title": "p95 request duration",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "gridPos": {"h": 7, "w": 8, "x": 16, "y": 8},
+      "id": 5,
+      "targets": [{"expr": "histogram_quantile(0.99, sum by (le, service, route) (rate(http_request_duration_seconds_bucket{service=~\"$service\",route!~\"/healthz|/readyz|/metrics\"}[5m])))", "legendFormat": "{{service}} {{route}}", "refId": "A"}],
+      "title": "p99 request duration",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 15},
+      "id": 6,
+      "targets": [
+        {"expr": "sum(rate(payments_processed_total{status=\"completed\"}[5m]))", "legendFormat": "Completed payments", "refId": "A"},
+        {"expr": "sum(rate(payments_processed_total{status=\"failed\"}[5m]))", "legendFormat": "Failed payments", "refId": "B"},
+        {"expr": "sum(rate(payment_event_failures_total[5m]))", "legendFormat": "Payment event processing / DLQ failures", "refId": "C"}
+      ],
+      "title": "Payments and consumer failures per second",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "15s",
+  "schemaVersion": 39,
+  "templating": {
+    "list": [
+      {
+        "current": {"selected": true, "text": "Prometheus", "value": "Prometheus"},
+        "includeAll": false,
+        "label": "Datasource",
+        "name": "DS_PROMETHEUS",
+        "options": [],
+        "query": "prometheus",
+        "refresh": 1,
+        "type": "datasource",
+        "pluginId": "prometheus"
+      },
+      {
+        "allValue": ".*",
+        "current": {"selected": true, "text": "All", "value": "$__all"},
+        "includeAll": true,
+        "label": "Service",
+        "multi": true,
+        "name": "service",
+        "options": [],
+        "query": "label_values(http_requests_total, service)",
+        "refresh": 1,
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}
+      }
+    ]
+  },
+  "time": {"from": "now-1h", "to": "now"},
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "SRE-Agent Service RED",
+  "uid": "sre-agent-service-red",
+  "version": 1
+}

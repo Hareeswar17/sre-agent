@@ -70,6 +70,16 @@ structlog.configure(
 logger = structlog.get_logger(__name__)
 REQUESTS = Counter("http_requests_total", "HTTP requests", ["method", "route", "status"])
 LATENCY = Histogram("http_request_duration_seconds", "HTTP request latency", ["method", "route"])
+PAYMENTS_PROCESSED = Counter(
+    "payments_processed_total",
+    "Payment consumer outcomes by bounded status.",
+    ["status"],
+)
+PAYMENT_EVENT_FAILURES = Counter(
+    "payment_event_failures_total",
+    "Payment event processing and dead-letter failures.",
+    ["stage"],
+)
 
 
 def route_template(request: Request) -> str:
@@ -176,6 +186,7 @@ async def process_delivery_with_retries(
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
+            PAYMENT_EVENT_FAILURES.labels("processing").inc()
             logger.warning(
                 "order_event.processing_failed",
                 attempt=attempt,
@@ -196,13 +207,22 @@ async def process_delivery_with_retries(
                     routing_key=dead_letter_routing_key,
                 )
             except Exception:
+                PAYMENT_EVENT_FAILURES.labels("dead_letter").inc()
                 await message.nack(requeue=True)
                 logger.exception("order_event.dead_letter_publish_failed")
                 return
-            await message.ack()
+            try:
+                await message.ack()
+            except Exception:
+                PAYMENT_EVENT_FAILURES.labels("processing").inc()
+                raise
             return
         else:
-            await message.ack()
+            try:
+                await message.ack()
+            except Exception:
+                PAYMENT_EVENT_FAILURES.labels("processing").inc()
+                raise
             return
 
 
@@ -267,6 +287,20 @@ async def publish_pending_outbox(
                 return
             event.sent_at = datetime.now(UTC)
         await db.commit()
+
+
+async def process_payment_message(
+    body: bytes,
+    sessions: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    config: Settings,
+) -> str:
+    """Process one broker delivery and record its durable business outcome."""
+    payload = json.loads(body)
+    async with sessions() as db:
+        status = await charge_order_payment(payload, db, redis, config)
+    PAYMENTS_PROCESSED.labels(status).inc()
+    return status
 
 
 async def charge_order_payment(
@@ -364,9 +398,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield db
 
     async def process_order_event(body: bytes) -> None:
-        payload = json.loads(body)
-        async with sessions() as db:
-            await charge_order_payment(payload, db, redis, config)
+        await process_payment_message(body, sessions, redis, config)
 
     async def consume_orders() -> None:
         connection = await aio_pika.connect_robust(config.rabbitmq_url)
