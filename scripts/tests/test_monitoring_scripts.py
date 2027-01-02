@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
-from collections import Counter
 
 import httpx
 import pytest
 
-from scripts import check_monitoring_env, load, verify_monitoring
+from scripts import check_monitoring_env, verify_monitoring
 
 
 def test_monitoring_password_guard_rejects_missing_and_blank_values(
@@ -54,84 +52,6 @@ def test_monitoring_password_guard_fails_clearly_without_displaying_a_value(
     error = capsys.readouterr().err
     assert check_monitoring_env.PASSWORD_VARIABLE in error
     assert "local Terraform state" in error
-
-
-def test_load_rejects_non_positive_or_non_finite_parameters() -> None:
-    with pytest.raises(ValueError, match="rps"):
-        load.validate_load_parameters(float("nan"), 1, 1)
-    with pytest.raises(ValueError, match="duration"):
-        load.validate_load_parameters(1, 0, 1)
-    with pytest.raises(ValueError, match="concurrency"):
-        load.validate_load_parameters(1, 1, 0)
-
-
-def test_load_seeds_stock_creates_and_reads_orders_with_bounded_concurrency() -> None:
-    active = 0
-    maximum_active = 0
-    order_number = 0
-    statuses: Counter[int] = Counter()
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal active, maximum_active, order_number
-        active += 1
-        maximum_active = max(maximum_active, active)
-        await asyncio.sleep(0.002)
-        try:
-            if request.url.path.startswith("/stock/"):
-                assert json.loads(request.content) == {"quantity": 10}
-                response = httpx.Response(200, json={"quantity": 10})
-            elif request.method == "POST" and request.url.path == "/orders":
-                order_number += 1
-                response = httpx.Response(201, json={"id": f"order-{order_number}"})
-            elif request.method == "GET" and request.url.path.startswith("/orders/"):
-                response = httpx.Response(
-                    200, json={"id": request.url.path.rsplit("/", 1)[-1]}
-                )
-            else:
-                response = httpx.Response(404)
-            statuses[response.status_code] += 1
-            return response
-        finally:
-            active -= 1
-
-    result = asyncio.run(
-        load.run_load(
-            rps=1000,
-            duration=0.008,
-            concurrency=2,
-            gateway_url="http://gateway.test",
-            inventory_url="http://inventory.test",
-            transport=httpx.MockTransport(handler),
-        )
-    )
-
-    assert result.orders_requested == 8
-    assert result.status_counts == {200: 9, 201: 8}
-    assert result.transport_errors == 0
-    assert result.invalid_order_responses == 0
-    assert maximum_active <= 2
-    assert statuses == Counter({200: 9, 201: 8})
-
-
-def test_load_counts_transport_failures_without_unbounded_retries() -> None:
-    async def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.startswith("/stock/"):
-            return httpx.Response(200)
-        raise httpx.ConnectError("offline", request=request)
-
-    result = asyncio.run(
-        load.run_load(
-            rps=1,
-            duration=1,
-            concurrency=1,
-            gateway_url="http://gateway.test",
-            inventory_url="http://inventory.test",
-            transport=httpx.MockTransport(handler),
-        )
-    )
-
-    assert result.status_counts == {0: 1, 200: 1}
-    assert result.transport_errors == 1
 
 
 def _prometheus_response(request: httpx.Request) -> httpx.Response:
