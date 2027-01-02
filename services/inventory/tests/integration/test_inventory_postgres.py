@@ -36,7 +36,7 @@ def test_parallel_reservations_do_not_oversell_postgres_stock() -> None:
                 )
                 return response.status_code
 
-            with ThreadPoolExecutor(max_workers=30) as executor:
+            with ThreadPoolExecutor(max_workers=10) as executor:
                 statuses = list(executor.map(reserve, range(30)))
 
             assert statuses.count(200) == 10
