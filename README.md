@@ -78,7 +78,12 @@ $env:TF_VAR_grafana_admin_password = [System.Net.NetworkCredential]::new("", $gr
 Grafana Secret through Terraform. `shop-install` supplies the local-only values
 that enable ServiceMonitors; the chart default remains disabled for CI and
 rollback, which do not install the monitoring CRDs. The Grafana sidecar loads
-the Terraform-managed dashboard ConfigMaps.
+the Terraform-managed dashboard ConfigMaps. Terraform also installs pinned Loki
+and Alloy charts. Alloy reads logs only in the `shop` and `agent` namespaces,
+redacts credential values before shipping, and leaves request IDs in the log
+content rather than Loki labels. Loki uses one filesystem-backed replica with
+72-hour retention, so this setup is for local development rather than durable
+production logging.
 
 The deployment orchestration waits for all app Deployments and stateful
 dependency StatefulSets, waits for the `shop-gateway` HTTPRoute to report
@@ -90,13 +95,27 @@ pod logs and exits non-zero.
 
 Run `make grafana` and `make prometheus` in separate terminals to port-forward
 Grafana to `localhost:3000` and Prometheus to `localhost:9090`. Grafana's
-username is `admin`; use the password set above. For load generation, keep the
-Gateway and Inventory port-forwards described in the [shop chart instructions](deploy/helm/shop/README.md)
-running, then run `make load`. It defaults to 1 order/second for 300 seconds;
-`LOAD_RPS`, `LOAD_DURATION`, and `LOAD_CONCURRENCY` can override those settings.
-With the Prometheus port-forward running, `make verify-monitoring` waits up to
-two minutes for every active target, all four service-labeled HTTP metrics, and
-the RabbitMQ detailed queue metrics.
+username is `admin`; use the password set above. The Loki datasource and Logs
+dashboard are provisioned automatically with the monitoring stack. To verify
+request-ID log correlation, run `make verify-logs`; it starts and cleans up
+port-forwards for Envoy, Inventory, and Loki, creates one uniquely identified
+order, then waits up to 90 seconds for gateway, orders, inventory, and payments
+logs. If interrupted after stock seeding, the SKU remains seeded; if the order
+was accepted but Loki has not observed every service, the order remains and the
+verification reports missing services rather than attempting a rollback.
+
+For load generation, keep the Gateway and Inventory port-forwards described in
+the [shop chart instructions](deploy/helm/shop/README.md) running, then run
+`make load`. It defaults to 1 total order API request/second for 300 seconds,
+with half the requests targeting order reads, concurrency 5, and a deterministic
+workload seed. `LOAD_RPS`, `LOAD_DURATION`, `LOAD_CONCURRENCY`, `LOAD_SKU`,
+`LOAD_READ_RATIO`, and `LOAD_SEED` can override those settings. The script seeds
+the selected SKU before load and reports status counts, errors, achieved RPS,
+and p50/p95/p99 latency. An interrupted run can leave seeded stock and any
+already accepted orders in place; the order workflow's normal processing and
+compensation behavior continues. With the Prometheus port-forward running,
+`make verify-monitoring` waits up to two minutes for every active target, all
+four service-labeled HTTP metrics, and the RabbitMQ detailed queue metrics.
 
 Keep `TF_VAR_grafana_admin_password` set in the current session for
 `make cluster-down` too. Terraform needs the required variable even when
