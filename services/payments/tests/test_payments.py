@@ -123,6 +123,9 @@ def test_healthz_logs_json_context(
         and record.get("request_id") == "payments-health"
     )
     assert request_log["service"] == "payments"
+    assert request_log["level"] == "info"
+    assert request_log["event"] == "request.completed"
+    assert request_log["timestamp"]
     channel.declare_exchange.assert_awaited_once_with(
         EVENT_EXCHANGE,
         aio_pika.ExchangeType.TOPIC,

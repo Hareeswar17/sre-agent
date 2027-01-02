@@ -1,6 +1,6 @@
 PYTHON ?= python
 
-.PHONY: test lint format up down logs smoke integration helm-lint helm-template cluster-up cluster-down images-build images-load shop-install deploy check-grafana-admin-password load verify-monitoring grafana prometheus
+.PHONY: test lint format up down logs smoke integration helm-lint helm-template cluster-up cluster-down images-build images-load shop-install deploy check-grafana-admin-password load verify-logs verify-monitoring grafana prometheus
 
 HELM ?= helm
 TERRAFORM ?= terraform
@@ -12,6 +12,9 @@ KIND_CLUSTER = sre-agent
 LOAD_RPS ?= 1
 LOAD_DURATION ?= 300
 LOAD_CONCURRENCY ?= 5
+LOAD_SKU ?= day9-load-widget
+LOAD_READ_RATIO ?= 0.5
+LOAD_SEED ?= 1
 GATEWAY_URL ?= http://localhost:8080
 INVENTORY_URL ?= http://localhost:8004
 
@@ -77,7 +80,10 @@ shop-install:
 	$(HELM) upgrade --install shop $(SHOP_HELM_CHART) --namespace shop --values $(SHOP_HELM_DEV_VALUES) --values deploy/monitoring/shop-monitoring-values.yaml --wait --timeout 5m
 
 load:
-	$(PYTHON) scripts/load.py --rps $(LOAD_RPS) --duration $(LOAD_DURATION) --concurrency $(LOAD_CONCURRENCY) --gateway-url $(GATEWAY_URL) --inventory-url $(INVENTORY_URL)
+	$(PYTHON) scripts/load.py --rps $(LOAD_RPS) --duration $(LOAD_DURATION) --concurrency $(LOAD_CONCURRENCY) --sku $(LOAD_SKU) --read-ratio $(LOAD_READ_RATIO) --seed $(LOAD_SEED) --gateway-url $(GATEWAY_URL) --inventory-url $(INVENTORY_URL)
+
+verify-logs:
+	$(PYTHON) -m scripts.verify_logs
 
 verify-monitoring:
 	$(PYTHON) scripts/verify_monitoring.py

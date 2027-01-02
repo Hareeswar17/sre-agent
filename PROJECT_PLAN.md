@@ -299,14 +299,15 @@ Add the kube-prometheus-stack helm release to Terraform in the monitoring namesp
 **Acceptance:** all targets "UP" in Prometheus; dashboards show live data after running a load script.
 
 ## Day 9 - Logs
-- Loki + Promtail via helm
-- Ensure logs carry `service`, `request_id`, `level`, `trace`-style fields
+- Loki + Grafana Alloy via pinned Terraform Helm releases
+- Ensure request logs carry `service`, `request_id`, `level`, `event`, and
+  `timestamp`; preserve non-JSON background logs
 - Grafana log dashboard; correlation by `request_id` across services
 - Load generator script (`scripts/load.py`) for realistic traffic
 
 **Copilot Prompt**
 ```
-Add Loki and Promtail (grafana/loki-stack or loki + promtail charts) via Terraform helm_release, with a Grafana Loki datasource. Create a Grafana dashboard for logs filtered by service and level, and a panel to search by request_id. Write scripts/load.py (asyncio + httpx) that generates configurable steady traffic through the gateway.
+Add Loki and Grafana Alloy via pinned Terraform helm_release resources, with a Grafana Loki datasource. Create a Grafana dashboard for logs filtered by service and level, and a panel to search by request_id. Write scripts/load.py (asyncio + httpx) that generates configurable steady traffic through the gateway.
 ```
 
 ## Day 10 - Alerting

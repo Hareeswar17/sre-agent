@@ -347,6 +347,9 @@ def test_inventory_metrics_and_json_logs_use_route_and_request_id(
     )
     assert request_log["service"] == "inventory"
     assert request_log["route"] == "/stock/{sku}"
+    assert request_log["level"] == "info"
+    assert request_log["event"] == "request.completed"
+    assert request_log["timestamp"]
 
 
 def test_inventory_readiness_only_requires_postgres(

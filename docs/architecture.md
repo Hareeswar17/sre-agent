@@ -60,6 +60,19 @@ images are built and loaded before the shop chart is installed with Helm. See
 [ADR 0005](adr/0005-kind-terraform-workflow.md) for cluster lifecycle details
 and [ADR 0008](adr/0008-monitoring-stack.md) for monitoring decisions.
 
+Terraform also installs Loki chart 22.6.0 from Grafana Community and Alloy
+chart 1.17.0 from Grafana's Helm repository. Loki runs one Monolithic replica
+with filesystem TSDB/v13 storage and 72-hour compactor retention. A single Alloy
+Deployment tails Kubernetes logs through the API, with read-only Pod/Pod-log
+access limited to `shop` and `agent`. It parses JSON `level` and `timestamp`,
+keeps other lines with `level="unknown"`, and redacts common credentials before
+writing to Loki. Loki labels are limited to namespace, component-derived
+service, pod, and level; request, order, and event IDs remain in log content.
+Grafana provisions Loki as an additional datasource and loads the log dashboard
+through the same labeled ConfigMap sidecar as the Day 8 dashboards. These local
+filesystem and single-replica settings are development-scale, not a durable
+production logging design. See [ADR 0009](adr/0009-centralized-logs-and-load.md).
+
 `scripts/deploy_local.py` orchestrates the local Make targets, waits for
 workload and route readiness, runs the smoke test, and gathers diagnostics on
 failure. GitHub Actions CI runs tests, lint/type checks, Helm/Terraform checks,
@@ -77,8 +90,12 @@ metric label `service`; Payments also exports consumer outcome and processing
 failure counters because its work runs outside HTTP requests:
 `payments_processed_total{status=...}` and
 `payment_event_failures_total{stage=...}`. Prometheus scrapes at 15 seconds and
-retains 24 hours. Control-plane components unavailable as
-kind targets are disabled. Two Terraform-provisioned dashboards cover service
+retains 24 hours. Request middleware logs include service, request ID, level,
+event, and timestamp in JSON. Background application events use their event
+request ID when available, or the `system` context; Uvicorn access, Alembic,
+PostgreSQL, and RabbitMQ logs do not carry request IDs. Alloy preserves those
+non-JSON lines with unknown level. Control-plane components unavailable as
+kind targets are disabled. Three Terraform-provisioned dashboards cover service
 RED/payment rates and shop pod resources, restarts, OOM termination, and
 RabbitMQ ready/unacked/consumer queue metrics. No custom alert rules or
 Alertmanager routes are configured in this phase. Agent, MCP, approval, and

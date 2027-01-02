@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 from urllib.error import HTTPError, URLError
@@ -274,28 +274,16 @@ def _stop_process(process: subprocess.Popen[str]) -> None:
         process.wait(timeout=5.0)
 
 
-def run_smoke_with_port_forwards(
+def run_with_port_forwards(
+    forwarding_specs: Sequence[tuple[str, str, str, str]],
     *,
     env: Mapping[str, str],
-    python_executable: str = sys.executable,
+    action: Callable[[], None],
     readiness_timeout_seconds: float = 60.0,
 ) -> None:
-    """Forward Envoy and Inventory, wait for readiness, run smoke, and clean up."""
-    envoy_service = find_envoy_service(env=env)
-    forwarding_specs = (
-        (
-            "envoy-gateway-system",
-            f"service/{envoy_service}",
-            "8080:80",
-            "http://127.0.0.1:8080/readyz",
-        ),
-        (
-            "shop",
-            "service/shop-inventory",
-            "8004:8000",
-            "http://127.0.0.1:8004/readyz",
-        ),
-    )
+    """Start port-forwards, wait for readiness, run an action, and always clean up."""
+    if not forwarding_specs:
+        raise ValueError("at least one port-forward specification is required")
     with tempfile.TemporaryDirectory(prefix="sre-agent-port-forward-") as temp_dir:
         forwards: list[subprocess.Popen[str]] = []
         streams: list[TextIO] = []
@@ -334,12 +322,46 @@ def run_smoke_with_port_forwards(
                 log_paths,
                 timeout_seconds=readiness_timeout_seconds,
             )
-            run_command([python_executable, "scripts/smoke.py"], env=env)
+            action()
         finally:
             for process in reversed(forwards):
                 _stop_process(process)
             for open_stream in streams:
                 open_stream.close()
+
+
+def run_smoke_with_port_forwards(
+    *,
+    env: Mapping[str, str],
+    python_executable: str = sys.executable,
+    readiness_timeout_seconds: float = 60.0,
+) -> None:
+    """Forward Envoy and Inventory, wait for readiness, run smoke, and clean up."""
+    envoy_service = find_envoy_service(env=env)
+    forwarding_specs = (
+        (
+            "envoy-gateway-system",
+            f"service/{envoy_service}",
+            "8080:80",
+            "http://127.0.0.1:8080/readyz",
+        ),
+        (
+            "shop",
+            "service/shop-inventory",
+            "8004:8000",
+            "http://127.0.0.1:8004/readyz",
+        ),
+    )
+
+    def run_smoke() -> None:
+        run_command([python_executable, "scripts/smoke.py"], env=env)
+
+    run_with_port_forwards(
+        forwarding_specs,
+        env=env,
+        action=run_smoke,
+        readiness_timeout_seconds=readiness_timeout_seconds,
+    )
 
 
 DIAGNOSTIC_TIMEOUT_SECONDS = 30.0
