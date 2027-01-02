@@ -1,0 +1,105 @@
+discovery.kubernetes "pods" {
+	role = "pod"
+
+	namespaces {
+		names = ["shop", "agent"]
+	}
+}
+
+discovery.relabel "pod_logs" {
+	targets = discovery.kubernetes.pods.targets
+
+	rule {
+		source_labels = ["__meta_kubernetes_namespace"]
+		action        = "keep"
+		regex         = "^(shop|agent)$"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_namespace"]
+		target_label  = "namespace"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_pod_name"]
+		target_label  = "pod"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_pod_label_component"]
+		regex         = "^$"
+		replacement   = "unknown"
+		target_label  = "service"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_pod_label_component"]
+		regex         = "(.+)"
+		replacement   = "$1"
+		target_label  = "service"
+	}
+}
+
+loki.source.kubernetes "pods" {
+	targets    = discovery.relabel.pod_logs.output
+	forward_to = [loki.process.redact.receiver]
+}
+
+loki.process "redact" {
+	forward_to = [loki.write.local.receiver]
+
+	stage.replace {
+		expression = "(?i)([a-z][a-z0-9+.-]*://)[^/\\s@]+@"
+		replace    = "$1[REDACTED]@"
+	}
+
+	stage.replace {
+		expression = "(?i)([\"']?(password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization)[\"']?\\s*[:=]\\s*\")([^\"\\\\]|\\\\.)*\""
+		replace    = "$1[REDACTED]\""
+	}
+
+	stage.replace {
+		expression = "(?i)([\"']?(password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization)[\"']?\\s*[:=]\\s*')([^'\\\\]|\\\\.)*'"
+		replace    = "$1[REDACTED]'"
+	}
+
+	stage.replace {
+		expression = "(?i)([\"']?authorization[\"']?\\s*[:=]\\s*[\"']?(bearer|basic)\\s+)[^\"',}\\s]+"
+		replace    = "$1[REDACTED]"
+	}
+
+	stage.replace {
+		expression = "(?i)([\"']?(password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization)[\"']?\\s*[:=]\\s*[\"']?)[^\"',}\\s]+"
+		replace    = "$1[REDACTED]"
+	}
+
+	stage.json {
+		expressions = {
+			level     = "level",
+			timestamp = "timestamp",
+		}
+	}
+
+	stage.template {
+		source   = "level"
+		template = `{{ if .Value }}{{ .Value }}{{ else }}unknown{{ end }}`
+	}
+
+	stage.labels {
+		values = {
+			level = "level",
+		}
+	}
+
+	stage.timestamp {
+		source            = "timestamp"
+		format            = "2006-01-02T15:04:05.999999999Z07:00"
+		action_on_failure = "skip"
+	}
+}
+
+loki.write "local" {
+	endpoint {
+		url = "http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push"
+	}
+}

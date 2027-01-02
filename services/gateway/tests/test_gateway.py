@@ -17,6 +17,8 @@ def test_gateway_healthz_logs_json_context(capsys) -> None:
     request_log = next(record for record in records if record["event"] == "request.completed")
     assert request_log["service"] == "gateway"
     assert request_log["request_id"] == "gateway-request"
+    assert request_log["level"] == "info"
+    assert request_log["timestamp"]
 
 
 def test_gateway_readiness_fails_when_orders_is_not_ready(
@@ -72,6 +74,8 @@ def test_gateway_metrics_use_route_templates_and_propagate_request_id(
     )
     assert request_log["service"] == "gateway"
     assert request_log["route"] == "/orders/{order_id}"
+    assert request_log["level"] == "info"
+    assert request_log["timestamp"]
 
 
 def test_gateway_forwards_json_body_request_id_and_content_type(

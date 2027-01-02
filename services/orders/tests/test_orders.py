@@ -264,6 +264,9 @@ def test_create_order_and_read_it_back(
         and record.get("request_id") == "orders-test-request"
     )
     assert order_log["service"] == "orders"
+    assert order_log["level"] == "info"
+    assert order_log["event"] == "request.completed"
+    assert order_log["timestamp"]
 
 
 async def create_test_database() -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:

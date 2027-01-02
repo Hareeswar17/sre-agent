@@ -126,6 +126,48 @@ resource "helm_release" "kps" {
   depends_on = [kubernetes_namespace_v1.platform, kubernetes_secret_v1.grafana_admin]
 }
 
+resource "helm_release" "loki" {
+  name       = "loki"
+  repository = "https://grafana-community.github.io/helm-charts"
+  chart      = "loki"
+  version    = "22.6.0"
+  namespace  = "monitoring"
+  wait       = true
+  timeout    = 600
+  values     = [file("${path.module}/../../deploy/monitoring/loki-values.yaml")]
+
+  depends_on = [kubernetes_namespace_v1.platform]
+}
+
+resource "kubernetes_config_map_v1" "alloy_config" {
+  metadata {
+    name      = "alloy-config"
+    namespace = "monitoring"
+  }
+
+  data = {
+    "config.alloy" = file("${path.module}/../../deploy/monitoring/alloy-config.alloy")
+  }
+
+  depends_on = [kubernetes_namespace_v1.platform]
+}
+
+resource "helm_release" "alloy" {
+  name       = "alloy"
+  repository = "https://grafana.github.io/helm-charts"
+  chart      = "alloy"
+  version    = "1.17.0"
+  namespace  = "monitoring"
+  wait       = true
+  timeout    = 600
+  values     = [file("${path.module}/../../deploy/monitoring/alloy-values.yaml")]
+
+  depends_on = [
+    kubernetes_config_map_v1.alloy_config,
+    helm_release.loki,
+  ]
+}
+
 resource "kubernetes_config_map_v1" "grafana_dashboard" {
   for_each = {
     for filename in fileset("${path.module}/../../deploy/monitoring/dashboards", "*.json") :
